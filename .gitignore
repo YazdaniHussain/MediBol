@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.py[cod]
+venv/
+env/
+
+# App specific
+meds_data.json
+*.mp3
+*.wav
+.env
