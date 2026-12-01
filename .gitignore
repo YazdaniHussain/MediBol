@@ -22,3 +22,6 @@ box_inbox.txt
 
 # Original full-size screen recording (76 MB) - the compressed medibol_demo.mp4 is committed instead
 medibol.mp4
+
+# Streamlit Cloud / local Streamlit secrets - never commit
+.streamlit/secrets.toml
