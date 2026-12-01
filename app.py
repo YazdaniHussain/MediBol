@@ -279,6 +279,11 @@ def grandparent_view(rows):
             if dictated:
                 process_text(dictated, icon="🎙️")
             # FALLBACK input: record with the mic, Groq Whisper transcribes and detects the language.
+            # Optional language picker: "Auto" lets Whisper detect; picking a language forces it
+            # (useful when Whisper confuses similar-sounding languages, e.g. Telugu vs Hindi).
+            codes = ["auto"] + list(ai.LANG_NAMES)
+            speak_lang = st.selectbox("I am speaking · मैं बोल रही हूँ", codes, key="speak_lang",
+                                      format_func=lambda c: "🌐 Auto-detect" if c == "auto" else ai.LANG_NAMES[c])
             audio_value = st.audio_input("No Wispr Flow? Tap the mic and speak · माइक दबाकर बोलिए")
             if audio_value:
                 h = hash(audio_value.getvalue())
@@ -286,7 +291,8 @@ def grandparent_view(rows):
                     ss.last_processed_audio = h
                     with st.spinner("Listening… सुन रही हूँ…"):
                         try:
-                            text, lang = ai.transcribe(audio_value.getvalue())
+                            text, lang = ai.transcribe(audio_value.getvalue(),
+                                                       None if speak_lang == "auto" else speak_lang)
                         except Exception as e:
                             text, lang = None, None
                             st.error(f"Could not transcribe: {e}")

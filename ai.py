@@ -73,15 +73,31 @@ LANG_NAMES = {
 
 # ---------------------------------------------------------------- speech to text
 
-def transcribe(audio_bytes):
-    """Mic audio -> (text, language_code). Whisper detects the language itself."""
+def transcribe(audio_bytes, language=None):
+    """Mic audio -> (text, language_code).
+
+    language=None  -> Whisper detects the language itself (Auto).
+    language="te"  -> the patient picked Telugu, so Whisper must write Telugu
+                      (stops Telugu being written in Hindi script by mistake)."""
     if not client:
         return None, None
-    result = client.audio.transcriptions.create(
-        file=("speech.wav", audio_bytes),
-        model=config.GROQ_STT_MODEL,
-        response_format="verbose_json",   # verbose_json also gives us the language
-    )
+    extra = {"language": language} if language else {}
+    result, err = None, None
+    for model in [config.GROQ_STT_MODEL] + [m for m in config.GROQ_STT_BACKUPS if m != config.GROQ_STT_MODEL]:
+        try:
+            result = client.audio.transcriptions.create(
+                file=("speech.wav", audio_bytes),
+                model=model,
+                response_format="verbose_json",   # verbose_json also gives us the language
+                **extra,
+            )
+            break
+        except Exception as e:                    # retired model -> try the backup
+            err = e
+            if "model_not_found" not in str(e) and "decommissioned" not in str(e):
+                raise
+    if result is None:
+        raise err
     lang_word = (getattr(result, "language", "") or "").lower()
     code = WHISPER_LANG_TO_CODE.get(lang_word, lang_word[:2] if len(lang_word) == 2 else None)
     return result.text.strip(), code

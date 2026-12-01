@@ -27,7 +27,10 @@ MOSS_INDEX_NAME = os.getenv("MOSS_INDEX_NAME", "medibol-prescription")
 FAMILY_ALERT_URL = os.getenv("FAMILY_ALERT_URL", "").strip()
 
 # --- Groq model names (env vars so they can be changed without code edits) ---
-GROQ_STT_MODEL = os.getenv("GROQ_STT_MODEL", "whisper-large-v3-turbo")
+# Full whisper-large-v3: in our tests the faster "turbo" model mistook Telugu speech for
+# Hindi/Tamil; the full model detected Telugu correctly. Turbo stays as a backup.
+GROQ_STT_MODEL = os.getenv("GROQ_STT_MODEL", "whisper-large-v3")
+GROQ_STT_BACKUPS = ["whisper-large-v3", "whisper-large-v3-turbo"]
 # (Groq retires models from time to time; ai.py automatically tries the backups below.)
 GROQ_CHAT_MODEL = os.getenv("GROQ_CHAT_MODEL", "openai/gpt-oss-120b")
 GROQ_CHAT_BACKUPS = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
