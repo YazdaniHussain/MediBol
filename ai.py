@@ -158,7 +158,9 @@ Classify the patient's latest message. Return ONLY a JSON object:
  "skip_reason": "their reason in their words, or null",
  "language": "ISO 639-1 code of the patient's language, e.g. hi, ta, te, bn, en",
  "reply": "your short reply in the patient's language",
- "reply_en": "the same reply in English"
+ "reply_en": "the same reply in English",
+ "search_query": "for questions: the question rewritten as a short ENGLISH search, naming the medicines
+                  and conditions asked about, e.g. 'sugar tablet Metformin time after BP tablet'; else ''"
 }
 Rules: "taken" = they say they took medicine(s). "skip" = they did not / will not take it, or feel
 unwell (dizzy, fine, vomiting) as a reason. "question" = asking about medicines (what for, next
@@ -194,6 +196,9 @@ Answer the question using ONLY the facts below. You may combine facts (e.g. comp
 times of two medicines to say how far apart they are scheduled). If the answer is not in the facts,
 say kindly that the doctor will guide them, and offer what the prescription does say.
 Never invent doses, times, purposes, gaps or food rules.
+Talk ONLY about the medicine(s) the patient asked about (match by name or by condition, e.g.
+"sugar" = the medicine whose fact says it is for sugar). NEVER present a different medicine as the
+one they asked about. If no fact is about that medicine, say you could not find it in the prescription.
 {language_rule(lang, question)} Return JSON: {{"reply": "...", "reply_en": "..."}}
 
 FACTS:

@@ -41,7 +41,8 @@ def build_docs(meds, log, now):
 
     for med, entry, st in rows:
         label = doses.STATES[st][0]
-        text = (f"Today ({now:%A %d %B}) {med['name']} ({med.get('purpose', '')}), scheduled for "
+        purpose = f" (for {med['purpose']})" if med.get("purpose") else ""
+        text = (f"Today ({now:%A %d %B}) {med['name']}{purpose}, scheduled for "
                 f"{med['time']}: status {label}.")
         if entry.get("voice_at"):
             text += f" Patient said they took it at {entry['voice_at'][11:16]}."
@@ -54,7 +55,8 @@ def build_docs(meds, log, now):
     nxt, st = doses.next_dose(rows)
     if nxt:
         word = "is due now" if st in ("due", "missed") else "is next"
-        docs.append({"id": "next", "text": f"Next tablet: {nxt['name']} ({nxt.get('purpose', '')}) {word}, "
+        nxt_for = f" (for {nxt['purpose']})" if nxt.get("purpose") else ""
+        docs.append({"id": "next", "text": f"Next tablet: {nxt['name']}{nxt_for} {word}, "
                                            f"at {nxt['time']}, {nxt.get('dose', '1 tablet')}, {nxt.get('food', '')} food."})
     else:
         docs.append({"id": "next", "text": "Next tablet: all of today's medicines are done. Next dose is tomorrow."})
@@ -183,15 +185,31 @@ def sync(meds, log, now):
     memory.sync(build_docs(meds, log, now))
 
 
-def search(query, meds, log, now, top_k=5):
-    """Return (list_of_fact_texts, source_name). Moss first, local search as fallback."""
+def _merge(lists, limit=8):
+    """Join several result lists, dropping duplicates, keeping the best-ranked first."""
+    out = []
+    for lst in lists:
+        for t in lst:
+            if t not in out:
+                out.append(t)
+    return out[:limit]
+
+
+def search(queries, meds, log, now, top_k=4):
+    """Return (list_of_fact_texts, source_name). Moss first, local search as fallback.
+
+    `queries` can be one string or a list: [English version of the question,
+    'Metformin sugar', 'Amlodipine bp', ...]. Each is searched and results merged."""
+    if isinstance(queries, str):
+        queries = [queries]
+    queries = [q for q in queries if q and q.strip()]
     docs = build_docs(meds, log, now)
     if memory.enabled:
         memory.sync(docs, wait=4)          # make sure "did I take it" sees the latest status
         try:
-            found = memory.query(query, top_k=top_k)
+            found = _merge([memory.query(q, top_k=top_k) for q in queries])
             if found:
                 return found, "moss"
         except Exception as e:
             memory.last_error = str(e)[:200]
-    return local_search(query, docs, top_k=top_k), "local"
+    return _merge([local_search(q, docs, top_k=top_k) for q in queries]), "local"

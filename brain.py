@@ -172,7 +172,11 @@ def handle_message(text, meds, log, profile, history, now, lang_hint=None):
 
     elif intent == "question":
         # Answer ONLY from the retrieved prescription/status facts.
-        facts, source = knowledge.search(text, meds, log, now)
+        # Search Moss with an English version of the question (Moss's search model works best in
+        # English) plus each medicine the patient named, so the right medicine's facts are always found.
+        named = targets or matching.find_meds(text, meds)
+        queries = [result.get("search_query") or text] + [f"{m['name']} {m.get('purpose', '')}" for m in named]
+        facts, source = knowledge.search(queries, meds, log, now)
         try:
             out = ai.answer_from_context(text, facts, profile, lang)
             reply, reply_en = out.get("reply"), out.get("reply_en")
