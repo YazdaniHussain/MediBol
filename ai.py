@@ -12,7 +12,9 @@ import config
 
 try:
     from groq import Groq
-    client = Groq(api_key=config.GROQ_API_KEY) if config.GROQ_API_KEY else None
+    # max_retries=0: if Groq says "rate limit", don't sit and wait (that made replies take
+    # 5-15 s) - _create() below switches to another model straight away instead.
+    client = Groq(api_key=config.GROQ_API_KEY, max_retries=0, timeout=20) if config.GROQ_API_KEY else None
 except Exception:  # groq not installed or bad key format
     client = None
 
@@ -34,26 +36,48 @@ def status():
     return f"on ({_working_model.get('chat', config.GROQ_CHAT_MODEL)})"
 
 
+_retired = set()      # models Groq says no longer exist - never try them again
+
+
+def _skip_to_next(msg):
+    """Errors where trying ANOTHER model makes sense instead of failing."""
+    retired = "model_not_found" in msg or "decommissioned" in msg or "does not exist" in msg
+    busy = "rate_limit" in msg or "429" in msg or "503" in msg or "over capacity" in msg
+    return retired, busy
+
+
 def _create(kind, **kwargs):
-    """Call Groq chat completions. If the model was retired (404 / model not found),
-    automatically try the backup models in config.py and remember the one that works."""
+    """Call Groq chat completions with automatic fallback.
+
+    kind: "chat" (understand the patient), "answer" (write replies), "vision" (photos).
+    - Model retired      -> remember it and use the next one.
+    - Model rate-limited -> use the next one right away (each model has its own limit)."""
     global last_error
-    first = _working_model.get(kind) or (config.GROQ_CHAT_MODEL if kind == "chat" else config.GROQ_VISION_MODEL)
-    backups = config.GROQ_CHAT_BACKUPS if kind == "chat" else config.GROQ_VISION_BACKUPS
-    tried = []
-    for model in [first] + [m for m in backups if m != first]:
-        tried.append(model)
+    if kind == "vision":
+        order = [config.GROQ_VISION_MODEL] + config.GROQ_VISION_BACKUPS
+    elif kind == "answer":
+        order = [config.GROQ_ANSWER_MODEL] + config.GROQ_CHAT_BACKUPS
+    else:
+        order = [config.GROQ_CHAT_MODEL] + config.GROQ_CHAT_BACKUPS
+    order = [m for i, m in enumerate(order) if m not in order[:i] and m not in _retired]
+    errors = []
+    for model in order:
+        extra = {"reasoning_effort": "low"} if model.startswith("openai/gpt-oss") else {}  # ~2x faster
         try:
-            resp = client.chat.completions.create(model=model, **kwargs)
+            resp = client.chat.completions.create(model=model, **kwargs, **extra)
             _working_model[kind], last_error = model, None
             return resp
         except Exception as e:
             msg = str(e)
-            if "model_not_found" in msg or "decommissioned" in msg or "does not exist" in msg:
-                continue          # retired model -> try the next one
+            retired, busy = _skip_to_next(msg)
+            if retired:
+                _retired.add(model)
+            if retired or busy:
+                errors.append(f"{model}: {'retired' if retired else 'busy'}")
+                continue
             last_error = msg[:120]
             raise
-    last_error = f"no working Groq model (tried {', '.join(tried)})"
+    last_error = "all Groq models busy or unavailable (" + "; ".join(errors) + ")"
     raise RuntimeError(last_error)
 
 
@@ -83,7 +107,12 @@ def transcribe(audio_bytes, language=None):
         return None, None
     extra = {"language": language} if language else {}
     result, err = None, None
-    for model in [config.GROQ_STT_MODEL] + [m for m in config.GROQ_STT_BACKUPS if m != config.GROQ_STT_MODEL]:
+    order = [config.GROQ_STT_MODEL] + [m for m in config.GROQ_STT_BACKUPS if m != config.GROQ_STT_MODEL]
+    if language:
+        # Language already chosen -> the fast turbo model is accurate enough (it only
+        # struggles with GUESSING the language). ~0.2 s instead of ~0.8 s.
+        order = ["whisper-large-v3-turbo"] + [m for m in order if m != "whisper-large-v3-turbo"]
+    for model in order:
         try:
             result = client.audio.transcriptions.create(
                 file=("speech.wav", audio_bytes),
@@ -92,9 +121,9 @@ def transcribe(audio_bytes, language=None):
                 **extra,
             )
             break
-        except Exception as e:                    # retired model -> try the backup
+        except Exception as e:                    # retired or busy model -> try the backup
             err = e
-            if "model_not_found" not in str(e) and "decommissioned" not in str(e):
+            if not any(_skip_to_next(str(e))):
                 raise
     if result is None:
         raise err
@@ -105,10 +134,10 @@ def transcribe(audio_bytes, language=None):
 
 # ---------------------------------------------------------------- LLM helpers
 
-def _chat_json(system, user, model=None, temperature=0.3):
+def _chat_json(system, user, kind="chat", temperature=0.3):
     """Ask the LLM and force a JSON object back."""
     resp = _create(
-        "chat",
+        kind,
         messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
         response_format={"type": "json_object"},
         temperature=temperature,
@@ -128,7 +157,7 @@ def _parse_json(text):
 # The personality and the safety rules, shared by every conversational call.
 PERSONA = """You are MediBol, a warm, caring medicine companion for an Indian patient on daily medicines
 (often an elder). Speak like a kind family member: short (1-3 sentences), simple words, respectful.
-Address the patient as "{address_as}". Always reply in the SAME language and script the patient used
+{address_rule} Always reply in the SAME language and script the patient used
 (Hinglish in Latin letters -> reply in Hinglish; Tamil script -> Tamil script, and so on).
 
 SAFETY RULES (never break these):
@@ -140,6 +169,15 @@ SAFETY RULES (never break these):
 - For emergencies (chest pain, fall, breathlessness) tell them help is being called and stay calm."""
 
 
+def persona(profile):
+    """The persona with the right form of address. No name set -> no name at all."""
+    addr = (profile.get("address_as") or "").strip()
+    rule = (f'Address the patient as "{addr}".' if addr else
+            "Do NOT call the patient by any name or relation word (no Dadi ji, Amma, uncle, sir); "
+            "simply speak respectfully, using the polite form of 'you' in the patient's own language.")
+    return PERSONA.format(address_rule=rule)
+
+
 def understand(text, meds, profile, history, lang_hint=None):
     """Turn what the patient said (any language) into a structured intent + reply.
 
@@ -147,8 +185,8 @@ def understand(text, meds, profile, history, lang_hint=None):
     med_lines = "\n".join(
         f'- id={m["id"]}: {m["name"]} (for {m.get("purpose") or "unknown"}), at {m["time"]}' for m in meds
     )
-    recent = "\n".join(f'{h["role"]}: {h["content"]}' for h in history[-6:])
-    system = PERSONA.format(address_as=profile.get("address_as", "ji")) + """
+    recent = "\n".join(f'{h["role"]}: {h["content"][:200]}' for h in history[-4:])  # last 4 only: shorter prompt = faster
+    system = persona(profile) + """
 
 Classify the patient's latest message. Return ONLY a JSON object:
 {
@@ -190,20 +228,24 @@ def language_rule(lang, sample):
 def answer_from_context(question, context_docs, profile, lang):
     """Answer a medicine question using ONLY the retrieved (Moss) documents."""
     ctx = "\n".join(f"- {d}" for d in context_docs) or "(nothing found)"
-    system = PERSONA.format(address_as=profile.get("address_as", "ji")) + f"""
+    system = persona(profile) + f"""
 
 Answer the question using ONLY the facts below. You may combine facts (e.g. compare the listed
 times of two medicines to say how far apart they are scheduled). If the answer is not in the facts,
-say kindly that the doctor will guide them, and offer what the prescription does say.
+ALWAYS first tell what the prescription says that is relevant (e.g. "your BP tablet is at 09:00 AM
+and your sugar tablet at 08:00 AM, after food"), then, if they asked for advice beyond it, add that
+the doctor will guide them.
 Never invent doses, times, purposes, gaps or food rules.
 Talk ONLY about the medicine(s) the patient asked about (match by name or by condition, e.g.
 "sugar" = the medicine whose fact says it is for sugar). NEVER present a different medicine as the
 one they asked about. If no fact is about that medicine, say you could not find it in the prescription.
-{language_rule(lang, question)} Return JSON: {{"reply": "...", "reply_en": "..."}}
+Return JSON: {{"reply": "...", "reply_en": "..."}}
 
 FACTS:
 {ctx}"""
-    return _chat_json(system, question, temperature=0.2)
+    # The language rule goes LAST so it is the strongest instruction.
+    system += "\n\nLANGUAGE: " + language_rule(lang, question) + " (reply_en is always English.)"
+    return _chat_json(system, question, kind="answer", temperature=0.2)
 
 
 def translate(text_en, lang):
@@ -213,7 +255,7 @@ def translate(text_en, lang):
     out = _chat_json(
         "Translate the user's message into natural, warm, simple spoken "
         f"{LANG_NAMES.get(lang, lang)} (native script). Keep medicine names as they are. "
-        'Return JSON {"text": "..."}', text_en, temperature=0.2)
+        'Return JSON {"text": "..."}', text_en, kind="answer", temperature=0.2)
     return out.get("text") or text_en
 
 

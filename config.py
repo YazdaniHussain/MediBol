@@ -33,7 +33,11 @@ GROQ_STT_MODEL = os.getenv("GROQ_STT_MODEL", "whisper-large-v3")
 GROQ_STT_BACKUPS = ["whisper-large-v3", "whisper-large-v3-turbo"]
 # (Groq retires models from time to time; ai.py automatically tries the backups below.)
 GROQ_CHAT_MODEL = os.getenv("GROQ_CHAT_MODEL", "openai/gpt-oss-120b")
-GROQ_CHAT_BACKUPS = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+# Writing the answer is easier than understanding, so a smaller, faster model does it.
+# Bonus: on Groq's free plan each model has its OWN limit (8,000 tokens/minute),
+# so splitting the work between two models doubles how much MediBol can do per minute.
+GROQ_ANSWER_MODEL = os.getenv("GROQ_ANSWER_MODEL", "openai/gpt-oss-20b")
+GROQ_CHAT_BACKUPS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
 GROQ_VISION_MODEL = os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")
 GROQ_VISION_BACKUPS = ["qwen/qwen3.8-27b"]
 

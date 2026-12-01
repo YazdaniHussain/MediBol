@@ -1,15 +1,20 @@
 """
 knowledge.py - the "memory" MediBol answers questions from.
 
-We turn the confirmed prescription + today's dose status into short text
-documents, e.g.
-   "Metformin is for sugar. Dose: 1 tablet at 08:30 AM, after food, daily."
-Questions like "what is this for / next tablet / did I take it" are answered
-ONLY from the documents that search returns.
+Two kinds of facts:
+  1. PRESCRIPTION facts (in Moss) - one document per confirmed medicine, e.g.
+       "Metformin is for sugar. Dose: 1 tablet at 08:30 AM, after food, every day."
+     These change only when the family edits the schedule, so Moss is re-synced
+     rarely (a Moss sync takes ~10 s, a Moss search takes ~0.01 s).
+  2. LIVE facts (from the dose log) - today's status ("taken at 09:10"),
+     the next tablet, tablets left. They change every minute, so they are read
+     straight from the log, which is always up to date and instant.
 
-Search uses Moss (https://usemoss.dev) - a fast semantic search engine - when
-MOSS_PROJECT_ID / MOSS_PROJECT_KEY are set, and a simple local keyword search
-if Moss is not configured or fails.
+Moss finds WHICH medicine the patient is asking about; the live log says what
+happened today. The LLM answers ONLY from these facts.
+
+Search uses Moss (https://usemoss.dev) when MOSS_PROJECT_ID / MOSS_PROJECT_KEY
+are set, and a simple local keyword search if Moss is not configured or fails.
 """
 import asyncio
 import hashlib
@@ -22,10 +27,9 @@ import matching
 import storage
 
 
-def build_docs(meds, log, now):
-    """Create the documents: one 'about' doc and one 'today' doc per medicine, plus 'next'."""
+def build_docs(meds, log=None, now=None):
+    """Prescription documents for Moss: one per medicine (static information only)."""
     docs = []
-    rows = doses.today_doses(meds, log, now)
     for med in meds:
         food = {"before": "before food", "after": "after food"}.get(med.get("food"), "with or without food")
         freq = {"alternate": "every alternate day", "weekly": "once a week"}.get(med.get("frequency"), "every day")
@@ -35,32 +39,36 @@ def build_docs(meds, log, now):
                 f"Course: from {med['start_date']} until {med.get('end_date') or 'the doctor says stop'}.")
         if med.get("notes"):
             text += f" Notes: {med['notes']}."
-        if isinstance(med.get("tablets_left"), int):
-            text += f" Tablets left in the jar: {med['tablets_left']}."
         docs.append({"id": f"about-{med['id']}", "text": text})
+    return docs
 
+
+def live_facts(meds, log, now):
+    """Today's status for every medicine + the next tablet, read live from the dose log."""
+    facts = []
+    rows = doses.today_doses(meds, log, now)
+    facts.append(f"Time now: {now:%I:%M %p, %A %d %B}.")
     for med, entry, st in rows:
-        label = doses.STATES[st][0]
         purpose = f" (for {med['purpose']})" if med.get("purpose") else ""
-        text = (f"Today ({now:%A %d %B}) {med['name']}{purpose}, scheduled for "
-                f"{med['time']}: status {label}.")
+        text = f"Today {med['name']}{purpose}, scheduled for {med['time']}: status {doses.STATES[st][0]}."
         if entry.get("voice_at"):
             text += f" Patient said they took it at {entry['voice_at'][11:16]}."
         if entry.get("box_at"):
             text += f" Tablet removed from the box at {entry['box_at'][11:16]}."
         if st == "skipped":
             text += f" Reason given: {entry['skip_reason']}."
-        docs.append({"id": f"today-{med['id']}", "text": text})
-
+        if isinstance(med.get("tablets_left"), int):
+            text += f" Tablets left in the jar: {med['tablets_left']}."
+        facts.append(text)
     nxt, st = doses.next_dose(rows)
     if nxt:
         word = "is due now" if st in ("due", "missed") else "is next"
         nxt_for = f" (for {nxt['purpose']})" if nxt.get("purpose") else ""
-        docs.append({"id": "next", "text": f"Next tablet: {nxt['name']}{nxt_for} {word}, "
-                                           f"at {nxt['time']}, {nxt.get('dose', '1 tablet')}, {nxt.get('food', '')} food."})
+        facts.append(f"Next tablet: {nxt['name']}{nxt_for} {word}, at {nxt['time']}, "
+                     f"{nxt.get('dose', '1 tablet')}, {nxt.get('food', '')} food.")
     else:
-        docs.append({"id": "next", "text": "Next tablet: all of today's medicines are done. Next dose is tomorrow."})
-    return docs
+        facts.append("Next tablet: all of today's medicines are done. Next dose is tomorrow.")
+    return facts
 
 
 def local_search(query, docs, top_k=3):
@@ -73,15 +81,10 @@ def local_search(query, docs, top_k=3):
     scored = []
     for d in docs:
         t = matching.tokens(d["text"])
-        score = len(set(q) & set(t))
-        score += 3 * sum(1 for tag in q_tags if tag in t)
-        if d["id"] == "next" and matching.has_any(q, ["next", "agli", "agla", "अगली", "अगला", "baad", "ab"]):
-            score += 5
-        if d["id"].startswith("today-") and matching.has_any(q, ["did", "taken", "li", "liya", "ली", "kya", "क्या"]):
-            score += 2
+        score = len(set(q) & set(t)) + 3 * sum(1 for tag in q_tags if tag in t)
         scored.append((score, d))
     scored.sort(key=lambda s: -s[0])
-    return [d["text"] for s, d in scored[:top_k] if s > 0] or [d["text"] for d in docs if d["id"] == "next"]
+    return [d["text"] for s, d in scored[:top_k] if s > 0]
 
 
 # ---------------------------------------------------------------- Moss (semantic search)
@@ -91,7 +94,7 @@ class MossMemory:
 
     The Moss Python SDK is async, while Streamlit is not. So we run one asyncio
     event loop in a background thread and send Moss calls to it. Syncing runs in
-    the background so the app never freezes; questions wait a few seconds at most."""
+    the background so the app never freezes, and questions never wait for it."""
 
     def __init__(self):
         self.enabled = bool(config.MOSS_PROJECT_ID and config.MOSS_PROJECT_KEY)
@@ -164,8 +167,12 @@ class MossMemory:
         from moss import QueryOptions
         if not self.ready:
             raise RuntimeError(self.last_error or "Moss index not ready yet")
+        if self._job is not None and not self._job.done():
+            # An upload is running (app start / schedule edit). Never make the patient wait:
+            # the caller uses the instant local search for this one question.
+            raise RuntimeError("Moss is busy syncing")
         res = self._submit(self._client.query(config.MOSS_INDEX_NAME, text,
-                                              QueryOptions(top_k=top_k, alpha=0.6))).result(timeout=8)
+                                              QueryOptions(top_k=top_k, alpha=0.6))).result(timeout=3)
         return [d.text for d in res.docs]
 
     def status(self):
@@ -181,7 +188,7 @@ memory = MossMemory()
 
 
 def sync(meds, log, now):
-    """Called whenever the prescription or dose status changes."""
+    """Called after changes; Moss only re-uploads if the prescription itself changed."""
     memory.sync(build_docs(meds, log, now))
 
 
@@ -196,20 +203,23 @@ def _merge(lists, limit=8):
 
 
 def search(queries, meds, log, now, top_k=4):
-    """Return (list_of_fact_texts, source_name). Moss first, local search as fallback.
+    """Return (list_of_fact_texts, source_name).
 
     `queries` can be one string or a list: [English version of the question,
-    'Metformin sugar', 'Amlodipine bp', ...]. Each is searched and results merged."""
+    'Metformin sugar', 'Amlodipine bp', ...]. Each is searched in Moss (local
+    search as fallback) and results merged, then today's live facts are added."""
     if isinstance(queries, str):
         queries = [queries]
     queries = [q for q in queries if q and q.strip()]
-    docs = build_docs(meds, log, now)
+    docs = build_docs(meds)
+    found, source = [], "local"
     if memory.enabled:
-        memory.sync(docs, wait=4)          # make sure "did I take it" sees the latest status
+        memory.sync(docs)                  # no waiting: only changes when the schedule changes
         try:
             found = _merge([memory.query(q, top_k=top_k) for q in queries])
-            if found:
-                return found, "moss"
+            source = "moss" if found else "local"
         except Exception as e:
             memory.last_error = str(e)[:200]
-    return _merge([local_search(q, docs, top_k=top_k) for q in queries]), "local"
+    if not found:
+        found = _merge([local_search(q, docs, top_k=top_k) for q in queries])
+    return found + live_facts(meds, log, now), source

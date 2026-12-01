@@ -158,8 +158,8 @@ def is_scheduled(med, day):
 # ---------------------------------------------------------------- profile
 
 DEFAULT_PROFILE = {
-    "name": "Kamala",
-    "address_as": "Dadi ji",     # how MediBol greets the patient respectfully
+    "name": "",                  # empty until the family fills the Profile tab
+    "address_as": "",            # e.g. "Dadi ji", "Amma", "Sir"; empty = no name, just respectful "you"
     "language": "hi",            # preferred language for reminders (ISO code)
     "family_name": "Ravi",
     "family_contact": "",

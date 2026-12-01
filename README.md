@@ -38,7 +38,8 @@ the family sees a partial state such as *"Said taken · box not opened"*.
   text reply stays in the patient's language and an English voice reads it.
 - Whole-word matching, with condition words in many scripts: "bp", "बीपी", "பிபி" and "বিপি" all
   map to the BP medicine. (Version 1 matched `"li"` inside "like", and the first medicine always won.)
-- Warm and respectful. It addresses the patient the way the family chooses ("Dadi ji", "Amma"),
+- Warm and respectful. It never assumes a name or relation: it uses a polite "you" in the patient's own
+  language unless the family sets a form of address ("Dadi ji", "Amma", "Sir") in Profile. It
   handles greetings and small talk, and asks one gentle clarifying question when unsure.
 - **Safety rule:** MediBol never advises skipping, stopping or changing a medicine. Skip reasons
   ("I feel dizzy") are recorded, shown to the family, and the patient is told the doctor decides.
@@ -64,8 +65,8 @@ the family sees a partial state such as *"Said taken · box not opened"*.
   on daily medicines, not only grandparents.
 
 **Made for elders and for demos**
-- **Grandparent view:** big text, high contrast, a large "next medicine" card, and jar pictures
-  with LED colours. **Family view:** the dashboard and setup screens.
+- **Grandparent view:** a **big round red mic at the top** (tap, speak, tap again), a big round
+  **SOS** button beside it, then a large "next medicine" card and jar pictures with LED colours. **Family view:** the dashboard and setup screens.
 - **Demo mode:** fast-forward the clock (+10 min / +30 min / +1 hr / jump to next dose) to show
   reminders, repeats and family alerts in seconds.
 
@@ -86,13 +87,17 @@ and that text goes through exactly the same pipeline as the microphone.
 [Moss](https://usemoss.dev) is the app's **memory of the confirmed prescription**.
 
 - After the family confirms the prescription, MediBol indexes one document per medicine in a Moss
-  index (`DocumentInfo`): name, purpose, dose, time, food timing, frequency, course dates, notes and
-  tablets left. It also indexes today's status for each dose and a "next tablet" document.
+  index (`DocumentInfo`): name, purpose, dose, time, food timing, frequency, course dates and notes.
 - Questions such as **"What is this for?"**, **"When is my next tablet?"** and **"Did I take my BP
-  tablet?"** are answered **only from the documents Moss returns** (`client.query(...)`, hybrid search).
-  The LLM is told to use those facts and nothing else.
-- The index is updated whenever the schedule or a dose status changes (upsert with
-  `add_docs`, then `load_index` for fast local queries).
+  tablet?"** are answered only from retrieved facts. **Moss finds which medicine is being asked about**
+  (`client.query(...)`, hybrid search over the loaded index, about 10 ms). **Today's status** (taken at
+  09:10, next tablet, tablets left) is added live from the dose log. The LLM uses those facts and nothing else.
+- Why the split: a Moss upload takes about 10 s while a Moss search takes about 10 ms. The prescription
+  changes rarely, so Moss is re-synced only when the family edits it (upsert with `add_docs`, then
+  `load_index`). Today's status changes every minute, so it is read live, and patients never wait for an upload.
+- Moss's search model works best in English. So the LLM rewrites each question as a short English
+  search ("sugar tablet Metformin time"), and Moss is also searched for every medicine the patient
+  named. This lets a Telugu question about "షుగర్ టాబ్లెట్" find Metformin.
 - If Moss is not configured or fails, a local keyword search over the same documents takes over.
   The chat shows which source answered ("answered from Moss" or "local search").
 - The Moss Python SDK is async, so MediBol runs it on a background event loop and the UI never freezes.
@@ -177,6 +182,17 @@ click **Jump to next dose** to hear the reminder. Click **Take tablet** on the j
 then dictate *"Maine thyroid ki goli le li"* (voice check), and the dose turns **Taken ✔✔**. Tap the
 night jar early to hear the wrong-jar warning. Say *"BP ki goli nahi lungi, chakkar aa raha hai"*,
 then press **+30 min**, open **Family view**, and show the skip reason, family alert, SOS and 7-day history.
+
+## Speed
+
+A typical message takes **about 1 s** to answer, plus the voice reply. The main speed-ups:
+- Low reasoning effort on `gpt-oss`.
+- Whisper turbo when the speaking language is chosen.
+- Moss is never waited on.
+- Two models share the work: `gpt-oss-120b` understands, `gpt-oss-20b` writes the answer.
+
+On Groq's free plan each model has its own limit of 8,000 tokens per minute. If one model hits its limit,
+MediBol switches to another model at once instead of waiting.
 
 ## Honest limits
 

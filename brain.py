@@ -7,6 +7,8 @@ brain.py - the conversation pipeline. Mic and typed/dictated text both come here
      -> reply in SAME language (+ English copy)
      -> safety check           (never advise skipping/stopping/changing medicine)
 """
+import re
+
 import ai
 import alerts
 import doses
@@ -66,9 +68,19 @@ def med_words(med, lang):
 
 
 def tpl(key, lang, **kw):
-    """Pick the template in the patient's language (Hindi/English) and fill it in."""
+    """Pick the template in the patient's language (Hindi/English) and fill it in.
+
+    If no form of address is set, the {addr} slot is removed cleanly:
+    'Wonderful, {addr}! I have...' -> 'Wonderful! I have...'."""
     table = TEMPLATES[key]
-    return table.get(lang, table["en"]).format(**kw)
+    text = table.get(lang, table["en"])
+    if not kw.get("addr"):
+        text = re.sub(r"^\{addr\},\s*", "", text)      # "{addr}, it is time" -> "it is time"
+        text = re.sub(r",\s*\{addr\}", "", text)        # "Wonderful, {addr}!" -> "Wonderful!"
+        text = re.sub(r"\s+\{addr\},", ",", text)       # "Okay {addr}, I" -> "Okay, I"
+        text = re.sub(r"\s*\{addr\}", "", text).strip() # "Namaste {addr}!" -> "Namaste!"
+        text = text[:1].upper() + text[1:]
+    return text.format(**kw)
 
 
 _translation_cache = {}
@@ -108,7 +120,8 @@ def handle_message(text, meds, log, profile, history, now, lang_hint=None):
     """Main entry point. Returns a dict with the reply and what happened.
 
     `meds` and `log` are changed in place and saved here."""
-    addr = profile.get("address_as") or profile.get("name", "")
+    addr = profile.get("address_as", "")          # empty = no name, just respectful "you"
+    who = profile.get("name") or "The patient"     # for family alerts
     rows = doses.today_doses(meds, log, now)
     by_id = {m["id"]: m for m in meds}
 
@@ -124,6 +137,8 @@ def handle_message(text, meds, log, profile, history, now, lang_hint=None):
     lang = lang_hint or result.get("language") or matching.guess_language(text)
     if engine == "llm" and result.get("language"):
         lang = result["language"]          # the LLM sees the words, trust it for typed text
+    if lang_hint == "en" and not matching.guess_language(text) == "hi" and lang != "en":
+        lang = "en"                        # plain English speech/text -> answer in English
     intent = result.get("intent", "unclear")
     targets = [by_id[i] for i in result.get("medicine_ids", []) if i in by_id]
     reply, reply_en = result.get("reply"), result.get("reply_en")
@@ -161,12 +176,12 @@ def handle_message(text, meds, log, profile, history, now, lang_hint=None):
         for med in targets:
             doses.record_skip(med, log, reason, now)
         names = ", ".join(m["name"] for m in targets) or "medicine"
-        alerts.notify_family("skip", f"{profile.get('name')} skipped {names}: \"{reason}\"", now)
+        alerts.notify_family("skip", f"{who} skipped {names}: \"{reason}\"", now)
         if engine == "rules" or not reply:
             reply, reply_en = local("skip", lang, addr=addr), tpl("skip", "en", addr=addr)
 
     elif intent == "sos":
-        alerts.notify_family("sos", f"SOS from {profile.get('name')}: \"{text}\"", now)
+        alerts.notify_family("sos", f"SOS from {who}: \"{text}\"", now)
         if engine == "rules" or not reply:
             reply, reply_en = local("sos", lang, addr=addr), tpl("sos", "en", addr=addr)
 

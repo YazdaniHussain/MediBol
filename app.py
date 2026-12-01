@@ -90,7 +90,13 @@ def now():
 
 
 def addr():
-    return ss.profile.get("address_as") or ss.profile.get("name", "")
+    """How MediBol addresses the patient. Empty = no name, just respectful 'you'."""
+    return ss.profile.get("address_as", "")
+
+
+def pname():
+    """Patient's name for family alerts ('The patient' if not set)."""
+    return ss.profile.get("name") or "The patient"
 
 
 def save_all():
@@ -133,7 +139,7 @@ def take_from_jar(med):
         # Wrong jar / wrong time: warn in the patient's language, do NOT record a dose.
         text, en = brain.say(kind, lang, addr(), med)
         ss.warning = text
-        alerts.notify_family("wrong_jar", f"{ss.profile['name']} opened the {med['name']} jar: {en}", now(), med["id"])
+        alerts.notify_family("wrong_jar", f"{pname()} opened the {med['name']} jar: {en}", now(), med["id"])
         speak_to_patient(text, en, icon="⚠️")
     else:
         doses.record_taken(med, ss.log, "box", now())
@@ -157,7 +163,7 @@ def handle_box_event(slot):
 
 
 def press_sos():
-    alerts.notify_family("sos", f"🆘 SOS pressed by {ss.profile['name']} at {now():%I:%M %p}", now())
+    alerts.notify_family("sos", f"🆘 SOS pressed by {pname()} at {now():%I:%M %p}", now())
     text, en = brain.tpl("sos", ss.profile.get("language", "en"), addr=addr()), brain.tpl("sos", "en", addr=addr())
     speak_to_patient(text, en, icon="🆘")
 
@@ -187,7 +193,7 @@ def reminder_tick():
             if not a["repeat"]:
                 box_bridge.send_command(f"DUE:{storage.slot_of(med)}")   # light + beep that jar
         else:
-            alerts.notify_family("family_alert", f"⏰ {ss.profile['name']} has not taken {med['name']} "
+            alerts.notify_family("family_alert", f"⏰ {pname()} has not taken {med['name']} "
                                  f"({med['time']}) - {config.FAMILY_ALERT_MIN}+ min late.", now(), med["id"])
     storage.save_log(ss.log)
     if spoken:
@@ -228,32 +234,98 @@ def jar_html(med, entry, state):
 
 
 def show_chat():
-    for msg in ss.chat_history[-8:]:
+    for msg in ss.chat_history[-4:]:          # last 2 exchanges keep the top panel short
         with st.chat_message(msg["role"]):
-            st.markdown(f"<span style='font-size:1.2rem'>{escape(msg['content'])}</span>", unsafe_allow_html=True)
+            st.markdown(f"<span style='font-size:1.3rem'>{escape(msg['content'])}</span>", unsafe_allow_html=True)
             if msg.get("note"):
                 st.caption(msg["note"])
 
 
 def grandparent_view(rows):
-    # Bigger buttons and text for elders.
-    st.markdown("<style>.stButton button{min-height:3.3rem;font-size:1.2rem;font-weight:700;border-radius:14px}"
-                "[data-testid='stChatInput'] textarea{font-size:1.3rem}</style>", unsafe_allow_html=True)
+    # Bigger buttons and text for elders. The mic and SOS are big round buttons
+    # (styled via the keyed containers "mic_box" / "sos_box").
+    st.markdown("""<style>
+    .stButton button{min-height:3.3rem;font-size:1.2rem;font-weight:700;border-radius:14px}
+    [data-testid='stChatInput'] textarea{font-size:1.3rem}
+    .st-key-mic_box, .st-key-sos_box {display:flex; flex-direction:column; align-items:center; text-align:center}
+    .st-key-mic_box [data-testid='stAudioInput'] {height:auto !important; border:none; background:transparent}
+    .st-key-mic_box [data-testid='stAudioInput'] > div {height:auto !important; overflow:visible !important;
+        flex-direction:column; align-items:center; gap:6px; border:none; background:transparent; padding:6px}
+    .st-key-mic_box [data-testid='stElementToolbar'] {display:none}
+    .st-key-mic_box [data-testid='stAudioInputActionButton'] {width:130px !important; height:130px !important;
+        min-width:130px; border-radius:50% !important; background:#dc2626 !important; color:#fff !important;
+        box-shadow:0 10px 28px rgba(220,38,38,.45); border:6px solid #fecaca !important}
+    .st-key-mic_box [data-testid='stAudioInputActionButton'] svg {width:60px !important; height:60px !important}
+    .st-key-mic_box [data-testid='stAudioInputActionButton']:hover {transform:scale(1.04)}
+    .st-key-sos_box button {width:130px !important; height:130px; border-radius:50% !important;
+        background:#991b1b !important; border:6px solid #fecaca !important; color:#fff !important;
+        box-shadow:0 10px 28px rgba(153,27,27,.4)}
+    .st-key-sos_box button p {font-size:1.8rem !important; font-weight:800}
+    .tap-label {font-size:1.35rem; font-weight:800; color:#0f172a; margin-top:6px}
+    </style>""", unsafe_allow_html=True)
 
+    # ---- 1) TALK: at the very top, because talking is the main way to use MediBol.
+    with st.container(border=True):
+        mic_col, chat_col, sos_col = st.columns([1.1, 2.8, 1.1], vertical_alignment="center")
+        with mic_col:
+            with st.container(key="mic_box"):
+                # Tap the big round mic, speak, tap again to stop. Groq Whisper transcribes.
+                audio_value = st.audio_input("Tap to speak", label_visibility="collapsed")
+                html('<div class="tap-label">🎤 Tap to speak<br>बोलने के लिए दबाएँ</div>')
+                # Language picker: Auto lets Whisper detect; picking one forces it
+                # (useful when Whisper confuses similar languages, e.g. Telugu vs Hindi).
+                codes = ["auto"] + list(ai.LANG_NAMES)
+                speak_lang = st.selectbox("I am speaking", codes, key="speak_lang",
+                                          format_func=lambda c: "🌐 Auto language" if c == "auto" else ai.LANG_NAMES[c])
+        with chat_col:
+            if ss.chat_history:
+                show_chat()
+            else:
+                html('<div style="font-size:1.35rem;color:#334155;padding:8px 4px">Namaste 🙏 Tap the red mic '
+                     'and tell me, in any language, when you take a medicine - or ask me anything about '
+                     'your medicines.<br><span style="color:#64748b">e.g. "Maine BP ki goli le li" · '
+                     '"షుగర్ టాబ్లెట్ ఎప్పుడు?" · "What is Metformin for?"</span></div>')
+            # Wispr Flow dictation box (no Wispr API - Wispr Flow types at the keyboard level).
+            dictated = st.chat_input("…or type / dictate with Wispr Flow here")
+        with sos_col:
+            with st.container(key="sos_box"):
+                if st.button("🆘 SOS", key="sos"):
+                    press_sos()
+                    st.rerun()
+                html('<div class="tap-label">Need help?<br>मदद चाहिए?</div>')
+
+    if dictated:
+        process_text(dictated, icon="🎙️")
+    if audio_value:
+        h = hash(audio_value.getvalue())
+        if h != ss.last_processed_audio:
+            ss.last_processed_audio = h
+            with st.spinner("Listening… सुन रही हूँ…"):
+                try:
+                    text, lang = ai.transcribe(audio_value.getvalue(), None if speak_lang == "auto" else speak_lang)
+                except Exception as e:
+                    text, lang = None, None
+                    st.error(f"Could not transcribe: {e}")
+            if text:
+                process_text(text, lang_hint=lang, icon="🎤")
+            elif not ai.ai_available():
+                st.warning("The mic needs GROQ_API_KEY. Please type in the box instead.")
+
+    if ss.warning:
+        st.error(f"⚠️ {ss.warning}")
+
+    # ---- 2) NEXT MEDICINE card
     nxt, nst = doses.next_dose(rows)
     if nxt:
         word = {"due": "Take now", "missed": "Late - please take now"}.get(nst, "Next medicine")
         html(f"""<div class="next-card"><div class="label">{word} · अगली दवा</div>
-            <div class="big">💊 {nxt['name']} <span style="font-weight:500">for {nxt.get('purpose', '')}</span></div>
+            <div class="big">💊 {nxt['name']} <span style="font-weight:500">{'for ' + nxt['purpose'] if nxt.get('purpose') else ''}</span></div>
             <div class="sub">⏰ {nxt['time']} · {nxt.get('dose', '')} ·
             {brain.FOOD_WORDS['en'].get(nxt.get('food'), '')}</div></div>""")
     elif rows:
         st.success("🎉 All of today's medicines are done. आज की सारी दवाइयाँ हो गईं!")
 
-    if ss.warning:
-        st.error(f"⚠️ {ss.warning}")
-
-    # Jars: one per medicine scheduled today (the Virtual Box).
+    # ---- 3) JARS: one per medicine scheduled today (the Virtual Box).
     st.markdown("### Today's Medicines · आज की दवाइयाँ")
     if not rows:
         st.info("No medicines scheduled today.")
@@ -265,47 +337,6 @@ def grandparent_view(rows):
                 if st.button("📦 Take tablet · गोली निकालें", key=f"take_{med['id']}", width="stretch"):
                     take_from_jar(med)
                     st.rerun()
-
-    st.divider()
-    talk, sos = st.columns([3, 1])
-    with talk:
-        with st.container(border=True):
-            st.markdown("### 🎙️ Speak or dictate · बोलिए")
-            st.caption("Click the box, hold your **Wispr Flow** dictation hotkey and speak in any language - "
-                       "Hindi, Tamil, Bengali, English… Wispr Flow types it here. Or just type.")
-            show_chat()
-            # PRIMARY input, built for Wispr Flow dictation (no Wispr API - it types at the keyboard level).
-            dictated = st.chat_input("Speak or dictate… e.g. 'Maine BP ki goli le li' / 'What is Metformin for?'")
-            if dictated:
-                process_text(dictated, icon="🎙️")
-            # FALLBACK input: record with the mic, Groq Whisper transcribes and detects the language.
-            # Optional language picker: "Auto" lets Whisper detect; picking a language forces it
-            # (useful when Whisper confuses similar-sounding languages, e.g. Telugu vs Hindi).
-            codes = ["auto"] + list(ai.LANG_NAMES)
-            speak_lang = st.selectbox("I am speaking · मैं बोल रही हूँ", codes, key="speak_lang",
-                                      format_func=lambda c: "🌐 Auto-detect" if c == "auto" else ai.LANG_NAMES[c])
-            audio_value = st.audio_input("No Wispr Flow? Tap the mic and speak · माइक दबाकर बोलिए")
-            if audio_value:
-                h = hash(audio_value.getvalue())
-                if h != ss.last_processed_audio:
-                    ss.last_processed_audio = h
-                    with st.spinner("Listening… सुन रही हूँ…"):
-                        try:
-                            text, lang = ai.transcribe(audio_value.getvalue(),
-                                                       None if speak_lang == "auto" else speak_lang)
-                        except Exception as e:
-                            text, lang = None, None
-                            st.error(f"Could not transcribe: {e}")
-                    if text:
-                        process_text(text, lang_hint=lang, icon="🎤")
-                    elif not ai.ai_available():
-                        st.warning("Mic needs GROQ_API_KEY. Please use the dictate/type box above.")
-    with sos:
-        st.markdown("### Need help?")
-        if st.button("🆘 SOS\n\nCall family", type="primary", width="stretch", key="sos"):
-            press_sos()
-            st.rerun()
-        st.caption("Alerts your family immediately.")
 
 
 def metric(col, n, text, color):
@@ -528,13 +559,13 @@ with st.sidebar:
     st.caption("Fast-forward the clock to show reminders, repeats and family alerts.")
     st.markdown(f"**Clock:** {now():%a %d %b, %I:%M %p}" + (" *(demo)*" if ss.clock_offset_min else ""))
     b1, b2, b3 = st.columns(3)
-    if b1.button("+10 min"):
+    if b1.button("+10m"):
         ss.clock_offset_min += 10
         st.rerun()
-    if b2.button("+30 min"):
+    if b2.button("+30m"):
         ss.clock_offset_min += 30
         st.rerun()
-    if b3.button("+1 hr"):
+    if b3.button("+1h"):
         ss.clock_offset_min += 60
         st.rerun()
     if st.button("⏭️ Jump to next dose", width="stretch"):
@@ -577,7 +608,7 @@ with st.sidebar:
 
 # ---------------------------------------------------------------- main page
 html(f"""<div class="hero"><h1>💊 MediBol</h1>
-<p>Voice-first medicine companion · बोलिए, अपनी भाषा में · Namaste {addr()} 🙏 · {now():%I:%M %p}</p></div>""")
+<p>Voice-first medicine companion · बोलिए, अपनी भाषा में · Namaste 🙏 · {now():%I:%M %p}</p></div>""")
 
 view = st.segmented_control("View", ["👵 Grandparent view", "👨‍👩‍👧 Family view"], default="👵 Grandparent view",
                             label_visibility="collapsed", key="view") or "👵 Grandparent view"
