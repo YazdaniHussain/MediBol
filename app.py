@@ -102,12 +102,32 @@ else:
 st.divider()
 
 # --- 5. VOICE INPUT & CHAT ---
+# Both inputs (Wispr Flow dictation and the mic) go through the SAME pipeline.
+def process_text(text, lang_hint=None, icon="⌨️"):
+    """Send one patient message through brain.py and prepare the spoken reply."""
+    st.session_state.chat_history.append({"role": "user", "content": f"{icon} {text}"})
+    result = brain.handle_message(text, st.session_state.meds, st.session_state.log,
+                                  st.session_state.profile, st.session_state.chat_history,
+                                  datetime.now(), lang_hint=lang_hint)
+    st.session_state.chat_history.append({"role": "assistant", "content": result["reply"]})
+    st.session_state.reply_audio, _ = speech.speak(result["reply"], result["lang"], result["reply_en"])
+    st.session_state.play_audio = True
+    st.rerun()
+
 st.markdown("### 🎤 Speak to MediBol")
 for msg in st.session_state.chat_history:
     with st.chat_message(msg["role"]):
         st.write(msg["content"])
 
-audio_value = st.audio_input("Click the mic and speak (e.g., 'Maine BP ki goli le li')")
+# PRIMARY input: a text box built for Wispr Flow. Click it, hold your Wispr Flow
+# dictation hotkey and speak in any language; Wispr Flow types the words here.
+# (We do not call any Wispr Flow API - it works at the keyboard level.)
+dictated = st.chat_input("🎙️ Speak or dictate with Wispr Flow… (or type) e.g. 'Maine BP ki goli le li'")
+if dictated:
+    process_text(dictated, icon="🎙️")
+
+# FALLBACK input: record with the mic, transcribed by Groq Whisper.
+audio_value = st.audio_input("No Wispr Flow? Click the mic and speak (e.g., 'Maine BP ki goli le li')")
 
 if audio_value:
     current_audio_hash = hash(audio_value.getvalue())
@@ -120,18 +140,8 @@ if audio_value:
             except Exception as e:
                 transcribed_text, detected_lang = None, None
                 st.error(f"Could not transcribe: {e}")
-
-            if transcribed_text:
-                st.session_state.chat_history.append({"role": "user", "content": f"🎤 {transcribed_text}"})
-                # brain.handle_message: understand -> act -> reply in the SAME language.
-                result = brain.handle_message(transcribed_text, st.session_state.meds, st.session_state.log,
-                                              st.session_state.profile, st.session_state.chat_history,
-                                              datetime.now(), lang_hint=detected_lang)
-                st.session_state.chat_history.append({"role": "assistant", "content": result["reply"]})
-                # Voice reply in the same language (English voice if gTTS can't speak it).
-                st.session_state.reply_audio, _ = speech.speak(result["reply"], result["lang"], result["reply_en"])
-                st.session_state.play_audio = True
-                st.rerun()
+        if transcribed_text:
+            process_text(transcribed_text, lang_hint=detected_lang, icon="🎤")
 
 if st.session_state.play_audio:
     if st.session_state.reply_audio:
@@ -141,6 +151,8 @@ if st.session_state.play_audio:
 # --- 6. FAMILY DASHBOARD ---
 with st.sidebar:
     st.header("👨‍👩‍👧 Family Dashboard")
+    import knowledge
+    st.caption(f"Moss memory: {knowledge.memory.status()}")
     # Real states for today (v1 called everything "Missed", even before its time).
     for med, entry, state in doses.today_doses(st.session_state.meds, st.session_state.log, datetime.now()):
         label = doses.STATES[state][0]

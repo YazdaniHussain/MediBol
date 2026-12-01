@@ -138,5 +138,6 @@ def handle_message(text, meds, log, profile, history, now, lang_hint=None):
 
     storage.save_meds(meds)
     storage.save_log(log)
+    knowledge.sync(meds, log, now)      # keep the Moss index up to date ("did I take it?")
     return {"reply": reply, "reply_en": reply_en or reply, "lang": lang, "intent": intent,
             "medicines": [m["name"] for m in targets], "engine": engine, "source": source}

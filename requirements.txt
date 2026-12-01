@@ -4,3 +4,4 @@ groq
 python-dotenv
 requests
 pandas
+moss>=1.9.0
