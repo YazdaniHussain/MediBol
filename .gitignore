@@ -18,3 +18,4 @@ box_inbox.txt
 *.mp3
 *.wav
 !Hardware/*.mp4
+.vscode/
