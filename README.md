@@ -1,6 +1,9 @@
 # MediBol 💊 Voice-first medicine companion and smart box
 **Scaler x Wispr Flow Build for Bharat - Round 2** · Team: **Dietcode** · Theme: voice-first, native-language tools for India
 
+### 🔴 Live demo: **[medibol.streamlit.app](https://medibol.streamlit.app)**
+Deployed on Streamlit Community Cloud. Allow the microphone when the browser asks, then tap the red mic.
+
 > *"Maine BP ki goli le li."* · *"நான் சர்க்கரை மாத்திரை சாப்பிட்டேன்."* · *"Agli goli kab hai?"*
 > Patients speak to MediBol in their own language, and MediBol answers in that same language.
 
@@ -24,6 +27,9 @@ A dose counts as **Taken ✔✔ only when both checks agree**. If only one happe
 the family sees a partial state such as *"Said taken · box not opened"*.
 
 ## Demo
+
+**Try it live:** [https://medibol.streamlit.app](https://medibol.streamlit.app). It is deployed on Streamlit Community Cloud from this repo's `main`
+branch and updates automatically on every push. If it has been idle it may take about 30 s to wake up.
 
 Both recordings are stored in this repository.
 
@@ -180,6 +186,11 @@ With no hardware, use the **Virtual Box** jars in the app.
 
 ## How to run
 
+**Hosted:** https://medibol.streamlit.app needs no setup. It runs on Streamlit Community Cloud, and the API keys are kept in
+the app's private *Secrets* settings, never in this repo.
+
+**Locally:**
+
 ```bash
 pip install -r requirements.txt
 cp .env.example .env          # then fill in your keys (never commit .env)
@@ -219,6 +230,10 @@ On Groq's free plan each model has its own limit of 8,000 tokens per minute. If 
 MediBol switches to another model at once instead of waiting.
 
 ## Honest limits
+
+- **Live demo:** all visitors share one demo patient schedule, which resets when the cloud app
+  restarts. The Arduino/Tinkercad bridge runs only on a local machine; on the live site, use the
+  **📦 Take tablet** jars (the Virtual Box) for the box check.
 
 - Wispr Flow is used as the dictation layer on the user's machine. There is no server-side API integration.
 - The reminder "push" is the app speaking on the open device. Browsers may block autoplay until
