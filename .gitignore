@@ -3,9 +3,22 @@ __pycache__/
 *.py[cod]
 venv/
 env/
+.venv/
 
-# App specific
+# Secrets - never commit
+.env
+
+# App data (personal health data, created at runtime)
 meds_data.json
+data/
+box_state.json
+box_commands.json
+box_inbox.txt
+*.tmp
 *.mp3
 *.wav
-.env
+!Hardware/*.mp4
+.vscode/
+
+# Original full-size screen recording (76 MB) - the compressed medibol_demo.mp4 is committed instead
+medibol.mp4
