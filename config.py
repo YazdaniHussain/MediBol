@@ -28,8 +28,11 @@ FAMILY_ALERT_URL = os.getenv("FAMILY_ALERT_URL", "").strip()
 
 # --- Groq model names (env vars so they can be changed without code edits) ---
 GROQ_STT_MODEL = os.getenv("GROQ_STT_MODEL", "whisper-large-v3-turbo")
-GROQ_CHAT_MODEL = os.getenv("GROQ_CHAT_MODEL", "llama-3.3-70b-versatile")
-GROQ_VISION_MODEL = os.getenv("GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct")
+# (Groq retires models from time to time; ai.py automatically tries the backups below.)
+GROQ_CHAT_MODEL = os.getenv("GROQ_CHAT_MODEL", "openai/gpt-oss-120b")
+GROQ_CHAT_BACKUPS = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+GROQ_VISION_MODEL = os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")
+GROQ_VISION_BACKUPS = ["qwen/qwen3.8-27b"]
 
 # --- Data files (all git-ignored; they hold personal health data) ---
 DATA_DIR = BASE_DIR / "data"

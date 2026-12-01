@@ -114,7 +114,8 @@ def speak_to_patient(text, text_en, lang=None, icon="🔔"):
 def process_text(text, lang_hint=None, icon="⌨️"):
     """One patient message (dictated with Wispr Flow, typed, or spoken into the mic)."""
     ss.chat_history.append({"role": "user", "content": f"{icon} {text}"})
-    result = brain.handle_message(text, ss.meds, ss.log, ss.profile, ss.chat_history, now(), lang_hint)
+    # history without the message we just added (the LLM gets it separately)
+    result = brain.handle_message(text, ss.meds, ss.log, ss.profile, ss.chat_history[:-1], now(), lang_hint)
     note = f"{result['intent']} · {result['engine']}" + (" · answered from Moss" if result["source"] == "moss" else
                                                         " · local search" if result["source"] == "local" else "")
     ss.chat_history.append({"role": "assistant", "content": result["reply"], "note": note})
@@ -565,7 +566,7 @@ with st.sidebar:
             st.write(f"Upcoming: {med['name']} at {med['time']}")
 
     st.divider()
-    st.caption(f"🧠 AI (Groq): {'on' if ai.ai_available() else 'off - set GROQ_API_KEY (rule-based mode)'}")
+    st.caption(f"🧠 AI (Groq): {ai.status()}")
     st.caption(f"🔎 Moss memory: {knowledge.memory.status()}")
 
 # ---------------------------------------------------------------- main page

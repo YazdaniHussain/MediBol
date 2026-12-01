@@ -41,7 +41,12 @@ def build_docs(meds, log, now):
 
     for med, entry, st in rows:
         label = doses.STATES[st][0]
-        text = f"Today ({now:%A %d %B}) {med['name']} ({med.get('purpose', '')}) at {med['time']}: {label}."
+        text = (f"Today ({now:%A %d %B}) {med['name']} ({med.get('purpose', '')}), scheduled for "
+                f"{med['time']}: status {label}.")
+        if entry.get("voice_at"):
+            text += f" Patient said they took it at {entry['voice_at'][11:16]}."
+        if entry.get("box_at"):
+            text += f" Tablet removed from the box at {entry['box_at'][11:16]}."
         if st == "skipped":
             text += f" Reason given: {entry['skip_reason']}."
         docs.append({"id": f"today-{med['id']}", "text": text})
@@ -178,15 +183,15 @@ def sync(meds, log, now):
     memory.sync(build_docs(meds, log, now))
 
 
-def search(query, meds, log, now):
+def search(query, meds, log, now, top_k=5):
     """Return (list_of_fact_texts, source_name). Moss first, local search as fallback."""
     docs = build_docs(meds, log, now)
     if memory.enabled:
         memory.sync(docs, wait=4)          # make sure "did I take it" sees the latest status
         try:
-            found = memory.query(query)
+            found = memory.query(query, top_k=top_k)
             if found:
                 return found, "moss"
         except Exception as e:
             memory.last_error = str(e)[:200]
-    return local_search(query, docs), "local"
+    return local_search(query, docs, top_k=top_k), "local"

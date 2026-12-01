@@ -65,30 +65,38 @@ def med_words(med, lang):
             "food": FOOD_WORDS[lg].get(med.get("food"), ""), "slot": SLOT_WORDS[lg][storage.slot_of(med)]}
 
 
-_translation_cache = {}
-
-
-def say(key, lang, addr, med=None):
-    """A ready-made message in the patient's language -> (text, text_en).
-
-    English/Hindi come from templates; other languages are translated once by
-    the LLM and cached; if that fails we fall back to English."""
-    kw = {"addr": addr, **(med_words(med, lang) if med else {})}
-    en = tpl(key, "en", **{**kw, **(med_words(med, "en") if med else {})})
-    if lang in ("en", "hi"):
-        return tpl(key, lang, **kw), en
-    if (en, lang) not in _translation_cache:
-        try:
-            _translation_cache[(en, lang)] = ai.translate(en, lang)
-        except Exception:
-            return en, en
-    return _translation_cache[(en, lang)], en
-
-
 def tpl(key, lang, **kw):
     """Pick the template in the patient's language (Hindi/English) and fill it in."""
     table = TEMPLATES[key]
     return table.get(lang, table["en"]).format(**kw)
+
+
+_translation_cache = {}
+
+
+def local(key, lang, **kw):
+    """A template in the patient's language.
+
+    Hindi/English come from the templates above. Any other language (Telugu,
+    Tamil, Bengali...) is translated once by the LLM and cached, so a Telugu
+    speaker never gets a Hindi or English reply. Offline -> English."""
+    if lang in ("en", "hi"):
+        return tpl(key, lang, **kw)
+    en = tpl(key, "en", **kw)
+    if (en, lang) not in _translation_cache:
+        try:
+            _translation_cache[(en, lang)] = ai.translate(en, lang)
+        except Exception:
+            return en
+    return _translation_cache[(en, lang)]
+
+
+def say(key, lang, addr, med=None):
+    """Reminder/box message for one medicine -> (text in patient's language, English text)."""
+    en = tpl(key, "en", addr=addr, **(med_words(med, "en") if med else {}))
+    if lang == "hi":
+        return tpl(key, "hi", addr=addr, **(med_words(med, "hi") if med else {})), en
+    return local(key, lang, addr=addr, **(med_words(med, "en") if med else {})), en
 
 
 def _pending(rows):
@@ -134,17 +142,17 @@ def handle_message(text, meds, log, profile, history, now, lang_hint=None):
                 doses.record_taken(med, log, "voice", now)
             names = ", ".join(m["name"] for m in targets)
             if engine == "rules" or not reply:
-                reply = tpl("taken", lang, addr=addr, meds=names)
+                reply = local("taken", lang, addr=addr, meds=names)
                 reply_en = tpl("taken", "en", addr=addr, meds=names)
                 # Second check still missing? Gently ask for the box too.
                 if any(not storage.get_entry(log, now.date(), m["id"]).get("box_at") for m in targets):
-                    reply += tpl("take_from_box", lang)
+                    reply += local("take_from_box", lang)
                     reply_en += tpl("take_from_box", "en")
         else:
             # Unsure which medicine -> ask one clarifying question.
             intent = "unclear"
             options = ", ".join(f"{m['name']} ({m.get('purpose', '')})" for m in (_pending(rows) or meds))
-            reply = tpl("which", lang, addr=addr, options=options)
+            reply = local("which", lang, addr=addr, options=options)
             reply_en = tpl("which", "en", addr=addr, options=options)
 
     elif intent == "skip":
@@ -155,12 +163,12 @@ def handle_message(text, meds, log, profile, history, now, lang_hint=None):
         names = ", ".join(m["name"] for m in targets) or "medicine"
         alerts.notify_family("skip", f"{profile.get('name')} skipped {names}: \"{reason}\"", now)
         if engine == "rules" or not reply:
-            reply, reply_en = tpl("skip", lang, addr=addr), tpl("skip", "en", addr=addr)
+            reply, reply_en = local("skip", lang, addr=addr), tpl("skip", "en", addr=addr)
 
     elif intent == "sos":
         alerts.notify_family("sos", f"SOS from {profile.get('name')}: \"{text}\"", now)
         if engine == "rules" or not reply:
-            reply, reply_en = tpl("sos", lang, addr=addr), tpl("sos", "en", addr=addr)
+            reply, reply_en = local("sos", lang, addr=addr), tpl("sos", "en", addr=addr)
 
     elif intent == "question":
         # Answer ONLY from the retrieved prescription/status facts.
@@ -173,17 +181,17 @@ def handle_message(text, meds, log, profile, history, now, lang_hint=None):
 
     elif intent in ("greeting", "smalltalk") and (engine == "rules" or not reply):
         nxt, _ = doses.next_dose(rows)
-        nxt_txt = tpl("next", lang, name=nxt["name"], time=nxt["time"]) if nxt else ""
-        reply = tpl("greeting", lang, addr=addr, next=nxt_txt)
+        nxt_txt = local("next", lang, name=nxt["name"], time=nxt["time"]) if nxt else ""
+        reply = local("greeting", lang, addr=addr, next=nxt_txt)
         reply_en = tpl("greeting", "en", addr=addr,
                        next=tpl("next", "en", name=nxt["name"], time=nxt["time"]) if nxt else "")
 
     if not reply:
-        reply, reply_en = tpl("unclear", lang, addr=addr), tpl("unclear", "en", addr=addr)
+        reply, reply_en = local("unclear", lang, addr=addr), tpl("unclear", "en", addr=addr)
 
     # 3) Safety net: never let a reply advise skipping/stopping/changing medicine.
     if ai.is_unsafe(reply_en) or ai.is_unsafe(reply):
-        reply, reply_en = tpl("skip", lang, addr=addr), tpl("skip", "en", addr=addr)
+        reply, reply_en = local("skip", lang, addr=addr), tpl("skip", "en", addr=addr)
 
     storage.save_meds(meds)
     storage.save_log(log)

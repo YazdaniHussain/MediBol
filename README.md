@@ -28,6 +28,10 @@ the family sees a partial state such as *"Said taken · box not opened"*.
 **Any language in, same language out**
 - Groq Whisper auto-detects the spoken language. A Groq LLM works out the intent (taken / question /
   skip with a reason / SOS / greeting) and writes the reply in the patient's language and script.
+- Models: Groq `whisper-large-v3-turbo` (speech), `openai/gpt-oss-120b` (chat), `qwen/qwen3.8-27b` (vision).
+  If Groq retires a model, MediBol automatically switches to a backup, and the sidebar shows the AI status.
+- Mixed-language speech works ("నేను BP tablet తీసుకున్నాను"). Replies keep the patient's script:
+  Devanagari gets Devanagari, Hinglish gets Hinglish.
 - Hinglish, Hindi, Tamil, Telugu, Bengali, Marathi, Kannada, Malayalam, Gujarati, Punjabi, Urdu and more.
 - Voice replies come from gTTS in the detected language. If gTTS can't speak that language, the
   text reply stays in the patient's language and an English voice reads it.
