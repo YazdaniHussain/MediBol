@@ -19,3 +19,6 @@ box_inbox.txt
 *.wav
 !Hardware/*.mp4
 .vscode/
+
+# Original full-size screen recording (76 MB) - the compressed medibol_demo.mp4 is committed instead
+medibol.mp4

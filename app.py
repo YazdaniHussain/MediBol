@@ -2,8 +2,11 @@
 app.py - MediBol's screen (Streamlit).
 
 Two views:
-  👵 Grandparent view - big, simple: next medicine, jars, talk to MediBol, SOS
+  👵 Grandparent view - big, simple: talk to MediBol, SOS, next medicine, jars
   👨‍👩‍👧 Family view     - dashboard, 7-day history, alerts, schedule, prescription photo
+
+The language picker at the top switches the WHOLE app (screen text via i18n.t(),
+the mic's language, and spoken reminders).
 
 All the thinking lives in other files (brain.py, doses.py, knowledge.py ...);
 this file only draws the screen and reacts to buttons.
@@ -20,9 +23,12 @@ import box_bridge      # link to the Arduino box (TAKEN events in, DUE commands 
 import brain           # understand any language -> act -> reply in the same language
 import config
 import doses           # dose states, two-check rule, reminders, history
+import i18n            # whole-app translation of every screen text into the chosen language
 import knowledge       # Moss memory of the prescription
 import speech          # gTTS voice
 import storage         # JSON files
+
+t = i18n.t             # short name, used for every piece of screen text
 
 # ---------------------------------------------------------------- page setup
 st.set_page_config(page_title="MediBol", page_icon="💊", layout="wide")
@@ -82,11 +88,22 @@ if "meds" not in ss:
     ss.warning = None                      # last wrong-jar warning shown on screen
     ss.box_last_id = box_bridge.latest_event_id()   # only react to box events from now on
     knowledge.sync(ss.meds, ss.log, datetime.now())   # push the prescription to Moss
+if "app_lang" not in ss:
+    ss.app_lang = "auto"                   # language picked at the top ("auto" = English screen)
+
+# The chosen language applies to this whole run of the script.
+i18n.set_language("en" if ss.app_lang == "auto" else ss.app_lang)
 
 
 def now():
     """Current time, plus the demo fast-forward offset."""
     return datetime.now() + timedelta(minutes=ss.clock_offset_min)
+
+
+def plang():
+    """Language MediBol SPEAKS to the patient (reminders, warnings):
+    the language picked at the top, or the profile's preferred language on Auto."""
+    return ss.profile.get("language", "en") if ss.app_lang == "auto" else ss.app_lang
 
 
 def addr():
@@ -108,7 +125,7 @@ def save_all():
 
 def speak_to_patient(text, text_en, lang=None, icon="🔔"):
     """Show a MediBol message in the chat and queue it to be spoken aloud."""
-    lang = lang or ss.profile.get("language", "en")
+    lang = lang or plang()
     ss.chat_history.append({"role": "assistant", "content": f"{icon} {text}"})
     audio, _ = speech.speak(text, lang, text_en)
     if audio:
@@ -122,7 +139,7 @@ def process_text(text, lang_hint=None, icon="⌨️"):
     ss.chat_history.append({"role": "user", "content": f"{icon} {text}"})
     # history without the message we just added (the LLM gets it separately)
     result = brain.handle_message(text, ss.meds, ss.log, ss.profile, ss.chat_history[:-1], now(), lang_hint)
-    note = f"{result['intent']} · {result['engine']}" + (" · answered from Moss" if result["source"] == "moss" else
+    note = f"{result['intent']} · {result['engine']}" + (" · Moss" if result["source"] == "moss" else
                                                         " · local search" if result["source"] == "local" else "")
     ss.chat_history.append({"role": "assistant", "content": result["reply"], "note": note})
     audio, _ = speech.speak(result["reply"], result["lang"], result["reply_en"])
@@ -134,10 +151,9 @@ def process_text(text, lang_hint=None, icon="⌨️"):
 def take_from_jar(med):
     """Virtual box: the patient lifts a tablet out of a jar (= weight drops on the real box)."""
     kind = doses.wrong_jar_kind(med, ss.log, now())
-    lang = ss.profile.get("language", "en")
     if kind:
         # Wrong jar / wrong time: warn in the patient's language, do NOT record a dose.
-        text, en = brain.say(kind, lang, addr(), med)
+        text, en = brain.say(kind, plang(), addr(), med)
         ss.warning = text
         alerts.notify_family("wrong_jar", f"{pname()} opened the {med['name']} jar: {en}", now(), med["id"])
         speak_to_patient(text, en, icon="⚠️")
@@ -146,7 +162,7 @@ def take_from_jar(med):
         ss.warning = None
         save_all()
         if not storage.get_entry(ss.log, now().date(), med["id"]).get("voice_at"):
-            text, en = brain.say("box_ack", lang, addr(), med)
+            text, en = brain.say("box_ack", plang(), addr(), med)
             speak_to_patient(text, en, icon="📦")
 
 
@@ -164,14 +180,14 @@ def handle_box_event(slot):
 
 def press_sos():
     alerts.notify_family("sos", f"🆘 SOS pressed by {pname()} at {now():%I:%M %p}", now())
-    text, en = brain.tpl("sos", ss.profile.get("language", "en"), addr=addr()), brain.tpl("sos", "en", addr=addr())
-    speak_to_patient(text, en, icon="🆘")
+    speak_to_patient(brain.local("sos", plang(), addr=addr()), brain.tpl("sos", "en", addr=addr()), icon="🆘")
 
 
 # ---------------------------------------------------------------- reminder engine
 @st.fragment(run_every="15s")
 def reminder_tick():
     """Runs every 15 s: read the box, speak due reminders, repeat after 10 min, alert family after 30 min."""
+    i18n.set_language("en" if ss.app_lang == "auto" else ss.app_lang)   # fragment runs on its own
     # 1) Box -> app: tablets removed from the real/Tinkercad box since last check.
     events = box_bridge.new_events(ss.box_last_id)
     for ev in events:
@@ -182,12 +198,11 @@ def reminder_tick():
     actions = doses.check_reminders(ss.meds, ss.log, now())
     if not actions and not events:
         return
-    lang = ss.profile.get("language", "en")
     spoken, spoken_en = [], []
     for a in actions:
         med = a["med"]
         if a["type"] == "remind":
-            text, en = brain.say("repeat" if a["repeat"] else "remind", lang, addr(), med)
+            text, en = brain.say("repeat" if a["repeat"] else "remind", plang(), addr(), med)
             spoken.append(text)
             spoken_en.append(en)
             if not a["repeat"]:
@@ -208,27 +223,36 @@ def html(block):
     st.markdown("".join(line.strip() for line in block.splitlines()), unsafe_allow_html=True)
 
 
+def state_label(state):
+    """'Taken ✔✔ (voice + box)' etc. in the chosen language."""
+    return t(doses.STATES[state][0])
+
+
+def food_label(food):
+    return {"before": t("before food"), "after": t("after food")}.get(food, t("any time"))
+
+
 def jar_html(med, entry, state):
     """A jar picture with an LED whose colour shows the dose state."""
-    label, color = doses.STATES[state]
+    color = doses.STATES[state][1]
     n = med.get("tablets_left")
     fill = 15 if not isinstance(n, int) else max(4, min(100, n * 100 // 30))
     stock = ""
     if isinstance(n, int):
         low = doses.is_low_stock(med)
-        stock = f'<div class="stock {"low" if low else ""}">{"⚠️ " if low else ""}{n} tablets left' \
-                f'{" - refill soon!" if low else ""}</div>'
+        stock = (f'<div class="stock {"low" if low else ""}">{"⚠️ " if low else ""}'
+                 f'{t("{n} tablets left", n=n)}{" - " + t("refill soon!") if low else ""}</div>')
     tick = lambda ok: "✅" if ok else "⬜"
-    food = {"before": "before food", "after": "after food"}.get(med.get("food"), "any time")
-    skip = f'<div class="stock">Reason: “{entry["skip_reason"]}”</div>' if state == "skipped" else ""
+    skip = f'<div class="stock">{t("Reason")}: “{escape(entry["skip_reason"])}”</div>' if state == "skipped" else ""
+    purpose = t("for {purpose}", purpose=med["purpose"]) if med.get("purpose") else "—"
     return f"""
     <div class="jar-card" style="--c:{color}">
       <div class="led {'blink' if state in ('due', 'missed') else ''}"></div>
       <div class="jar"><div class="lid"></div><div class="pills" style="height:{fill}%"></div></div>
       <div class="jar-name">{med['name']}</div>
-      <div class="jar-sub">for {med.get('purpose') or '—'}<br>⏰ {med['time']} · {med.get('dose', '')}<br>🍽️ {food}</div>
-      <span class="pill-badge">{label}</span>
-      <div class="checks">🗣️ Voice {tick(entry.get('voice_at'))} &nbsp; 📦 Box {tick(entry.get('box_at'))}</div>
+      <div class="jar-sub">{purpose}<br>⏰ {med['time']} · {med.get('dose', '')}<br>🍽️ {food_label(med.get('food'))}</div>
+      <span class="pill-badge">{state_label(state)}</span>
+      <div class="checks">🗣️ {t("Voice")} {tick(entry.get('voice_at'))} &nbsp; 📦 {t("Box")} {tick(entry.get('box_at'))}</div>
       {stock}{skip}
     </div>"""
 
@@ -270,29 +294,24 @@ def grandparent_view(rows):
         with mic_col:
             with st.container(key="mic_box"):
                 # Tap the big round mic, speak, tap again to stop. Groq Whisper transcribes.
-                audio_value = st.audio_input("Tap to speak", label_visibility="collapsed")
-                html('<div class="tap-label">🎤 Tap to speak<br>बोलने के लिए दबाएँ</div>')
-                # Language picker: Auto lets Whisper detect; picking one forces it
-                # (useful when Whisper confuses similar languages, e.g. Telugu vs Hindi).
-                codes = ["auto"] + list(ai.LANG_NAMES)
-                speak_lang = st.selectbox("I am speaking", codes, key="speak_lang",
-                                          format_func=lambda c: "🌐 Auto language" if c == "auto" else ai.LANG_NAMES[c])
+                audio_value = st.audio_input(t("Tap to speak"), label_visibility="collapsed")
+                html(f'<div class="tap-label">🎤 {t("Tap to speak")}</div>')
         with chat_col:
             if ss.chat_history:
                 show_chat()
             else:
-                html('<div style="font-size:1.35rem;color:#334155;padding:8px 4px">Namaste 🙏 Tap the red mic '
-                     'and tell me, in any language, when you take a medicine - or ask me anything about '
-                     'your medicines.<br><span style="color:#64748b">e.g. "Maine BP ki goli le li" · '
+                html(f'<div style="font-size:1.35rem;color:#334155;padding:8px 4px">'
+                     f'{t("Namaste 🙏 Tap the red mic and tell me, in any language, when you take a medicine - or ask me anything about your medicines.")}'
+                     '<br><span style="color:#64748b">e.g. "Maine BP ki goli le li" · '
                      '"షుగర్ టాబ్లెట్ ఎప్పుడు?" · "What is Metformin for?"</span></div>')
             # Wispr Flow dictation box (no Wispr API - Wispr Flow types at the keyboard level).
-            dictated = st.chat_input("…or type / dictate with Wispr Flow here")
+            dictated = st.chat_input(t("…or type / dictate with Wispr Flow here"))
         with sos_col:
             with st.container(key="sos_box"):
                 if st.button("🆘 SOS", key="sos"):
                     press_sos()
                     st.rerun()
-                html('<div class="tap-label">Need help?<br>मदद चाहिए?</div>')
+                html(f'<div class="tap-label">{t("Need help?")}</div>')
 
     if dictated:
         process_text(dictated, icon="🎙️")
@@ -300,16 +319,18 @@ def grandparent_view(rows):
         h = hash(audio_value.getvalue())
         if h != ss.last_processed_audio:
             ss.last_processed_audio = h
-            with st.spinner("Listening… सुन रही हूँ…"):
+            with st.spinner(t("Listening…")):
                 try:
-                    text, lang = ai.transcribe(audio_value.getvalue(), None if speak_lang == "auto" else speak_lang)
+                    # Language picked at the top -> Whisper must use it; Auto -> Whisper detects.
+                    text, lang = ai.transcribe(audio_value.getvalue(),
+                                               None if ss.app_lang == "auto" else ss.app_lang)
                 except Exception as e:
                     text, lang = None, None
-                    st.error(f"Could not transcribe: {e}")
+                    st.error(t("Could not transcribe: {err}", err=e))
             if text:
                 process_text(text, lang_hint=lang, icon="🎤")
             elif not ai.ai_available():
-                st.warning("The mic needs GROQ_API_KEY. Please type in the box instead.")
+                st.warning(t("The mic needs GROQ_API_KEY. Please type in the box instead."))
 
     if ss.warning:
         st.error(f"⚠️ {ss.warning}")
@@ -317,24 +338,25 @@ def grandparent_view(rows):
     # ---- 2) NEXT MEDICINE card
     nxt, nst = doses.next_dose(rows)
     if nxt:
-        word = {"due": "Take now", "missed": "Late - please take now"}.get(nst, "Next medicine")
-        html(f"""<div class="next-card"><div class="label">{word} · अगली दवा</div>
-            <div class="big">💊 {nxt['name']} <span style="font-weight:500">{'for ' + nxt['purpose'] if nxt.get('purpose') else ''}</span></div>
-            <div class="sub">⏰ {nxt['time']} · {nxt.get('dose', '')} ·
-            {brain.FOOD_WORDS['en'].get(nxt.get('food'), '')}</div></div>""")
+        word = {"due": t("Take now"), "missed": t("Late - please take now")}.get(nst, t("Next medicine"))
+        purpose = t("for {purpose}", purpose=nxt["purpose"]) if nxt.get("purpose") else ""
+        html(f"""<div class="next-card"><div class="label">{word}</div>
+            <div class="big">💊 {nxt['name']} <span style="font-weight:500">{purpose}</span></div>
+            <div class="sub">⏰ {nxt['time']} · {nxt.get('dose', '')} · {food_label(nxt.get('food'))}</div></div>""")
     elif rows:
-        st.success("🎉 All of today's medicines are done. आज की सारी दवाइयाँ हो गईं!")
+        st.success(t("🎉 All of today's medicines are done."))
 
     # ---- 3) JARS: one per medicine scheduled today (the Virtual Box).
-    st.markdown("### Today's Medicines · आज की दवाइयाँ")
+    heading = t("Today's Medicines")
+    st.markdown(f"### {heading}")
     if not rows:
-        st.info("No medicines scheduled today.")
+        st.info(t("No medicines scheduled today."))
     for start in range(0, len(rows), 4):
         cols = st.columns(4)
         for col, (med, entry, state) in zip(cols, rows[start:start + 4]):
             with col:
                 html(jar_html(med, entry, state))
-                if st.button("📦 Take tablet · गोली निकालें", key=f"take_{med['id']}", width="stretch"):
+                if st.button(t("📦 Take tablet"), key=f"take_{med['id']}", width="stretch"):
                     take_from_jar(med)
                     st.rerun()
 
@@ -344,13 +366,19 @@ def metric(col, n, text, color):
                  f'<div class="t">{text}</div></div>', unsafe_allow_html=True)
 
 
+def day_label(col):
+    """History column 'Wed 25' -> weekday in the chosen language + date."""
+    parts = col.split(" ")
+    return f"{t(parts[0])} {parts[1]}" if len(parts) == 2 else t(col)
+
+
 def family_view(rows):
     # SOS banner until acknowledged.
     events = storage.load_events()
     open_sos = [e for e in events if e["type"] == "sos" and not e.get("ack")]
     if open_sos:
-        st.markdown(f'<div class="sos-banner">🆘 {open_sos[-1]["text"]}</div>', unsafe_allow_html=True)
-        if st.button("I have called / checked - acknowledge SOS"):
+        st.markdown(f'<div class="sos-banner">🆘 {escape(open_sos[-1]["text"])}</div>', unsafe_allow_html=True)
+        if st.button(t("I have called / checked - acknowledge SOS")):
             for e in events:
                 if e["type"] == "sos":
                     e["ack"] = True
@@ -363,44 +391,46 @@ def family_view(rows):
                "box_only": "partial"}.get(s, "pending")
         counts[key] += 1
     c = st.columns(5)
-    metric(c[0], counts["taken"], "Taken (voice + box)", "#16a34a")
-    metric(c[1], counts["partial"], "Partial (one check)", "#d97706")
-    metric(c[2], counts["pending"], "Pending / upcoming", "#64748b")
-    metric(c[3], counts["missed"], "Missed", "#991b1b")
-    metric(c[4], counts["skipped"], "Skipped (reason)", "#7c3aed")
+    metric(c[0], counts["taken"], t("Taken (voice + box)"), "#16a34a")
+    metric(c[1], counts["partial"], t("Partial (one check)"), "#d97706")
+    metric(c[2], counts["pending"], t("Pending / upcoming"), "#64748b")
+    metric(c[3], counts["missed"], t("Missed"), "#991b1b")
+    metric(c[4], counts["skipped"], t("Skipped (reason)"), "#7c3aed")
 
     low = [m for m in ss.meds if doses.is_low_stock(m)]
     if low:
-        st.warning("💊 Low stock: " + ", ".join(f"{m['name']} ({m['tablets_left']} left)" for m in low))
+        st.warning(t("💊 Low stock") + ": " + ", ".join(
+            f"{m['name']} ({t('{n} tablets left', n=m['tablets_left'])})" for m in low))
 
-    tabs = st.tabs(["📋 Today", "📅 7-day history", "🔔 Alerts", "💊 Schedule", "📷 Prescription photo",
-                    "👤 Profile", "📦 Box link"])
+    tabs = st.tabs([t("📋 Today"), t("📅 7-day history"), t("🔔 Alerts"), t("💊 Schedule"),
+                    t("📷 Prescription photo"), t("👤 Profile"), t("📦 Box link")])
 
     with tabs[0]:
         table = [{
-            "Medicine": m["name"], "For": m.get("purpose", ""), "Time": m["time"],
-            "Status": doses.STATES[s][0],
-            "Voice ✓": (e.get("voice_at") or "")[11:16], "Box ✓": (e.get("box_at") or "")[11:16],
-            "Skip reason": e.get("skip_reason") or "", "Reminders": len(e.get("reminders", [])),
-            "Family alerted": (e.get("family_alert_at") or "")[11:16],
+            t("Medicine"): m["name"], t("For"): m.get("purpose", ""), t("Time"): m["time"],
+            t("Status"): state_label(s),
+            t("Voice ✓"): (e.get("voice_at") or "")[11:16], t("Box ✓"): (e.get("box_at") or "")[11:16],
+            t("Skip reason"): e.get("skip_reason") or "", t("Reminders"): len(e.get("reminders", [])),
+            t("Family alerted"): (e.get("family_alert_at") or "")[11:16],
         } for m, e, s in rows]
         st.dataframe(pd.DataFrame(table), width="stretch", hide_index=True)
-        st.caption("A dose counts as **Taken** only when BOTH checks agree: the patient confirmed by voice "
-                   "AND the box/jar saw the tablet removed. Skip reasons are for the doctor - MediBol never "
-                   "advises skipping or changing medicine.")
+        st.caption(t("A dose counts as **Taken** only when BOTH checks agree: the patient confirmed by voice AND the box/jar saw the tablet removed. Skip reasons are for the doctor - MediBol never advises skipping or changing medicine."))
 
     with tabs[1]:
-        st.dataframe(pd.DataFrame(doses.history(ss.meds, ss.log, now())), width="stretch", hide_index=True)
-        st.caption("✅ taken · 🟡 one check only · ⏭️ skipped · ❌ missed · — not scheduled")
+        hist = pd.DataFrame(doses.history(ss.meds, ss.log, now()))
+        if not hist.empty:
+            hist = hist.rename(columns={c: (t("Medicine") if c == "Medicine" else day_label(c)) for c in hist.columns})
+        st.dataframe(hist, width="stretch", hide_index=True)
+        st.caption(t("✅ taken · 🟡 one check only · ⏭️ skipped · ❌ missed · — not scheduled"))
 
     with tabs[2]:
         icons = {"sos": "🆘", "family_alert": "⏰", "skip": "⏭️", "wrong_jar": "⚠️"}
         if not events:
-            st.info("No alerts yet.")
+            st.info(t("No alerts yet."))
         for e in reversed(events[-30:]):
             st.write(f"{icons.get(e['type'], '•')} **{e['at'][5:16].replace('T', ' ')}** - {e['text']}")
-        st.caption("Set FAMILY_ALERT_URL (e.g. an ntfy.sh topic) to also get these on your phone."
-                   if not config.FAMILY_ALERT_URL else "Alerts are also pushed to your phone.")
+        st.caption(t("Set FAMILY_ALERT_URL (e.g. an ntfy.sh topic) to also get these on your phone.")
+                   if not config.FAMILY_ALERT_URL else t("Alerts are also pushed to your phone."))
 
     with tabs[3]:
         schedule_editor()
@@ -418,33 +448,32 @@ def family_view(rows):
 def box_panel():
     """Status of the physical box link + buttons to test it without hardware."""
     state = box_bridge.read_state()
-    st.markdown("#### 📦 Smart box link")
+    st.markdown(f"#### {t('📦 Smart box link')}")
     if state.get("last_seen"):
         age = (datetime.now() - datetime.fromisoformat(state["last_seen"])).total_seconds()
-        st.write(f"Bridge mode: **{state.get('mode')}** · last heard **{int(age)} s ago**"
-                 + (" 🟢" if age < 30 else " ⚪ (bridge not running?)"))
+        st.write(t("Bridge mode: **{mode}** · last heard **{sec} s ago**", mode=state.get("mode"), sec=int(age))
+                 + (" 🟢" if age < 30 else " ⚪ " + t("(bridge not running?)")))
     else:
-        st.info("No box connected yet. Run `python box_bridge.py --simulate` (Tinkercad) or "
-                "`python box_bridge.py --port COM3` (real Arduino). The Virtual Box jars in the "
-                "Grandparent view work without any hardware.")
+        st.info(t("No box connected yet. Run `python box_bridge.py --simulate` (Tinkercad) or `python box_bridge.py --port COM3` (real Arduino). The Virtual Box jars in the Grandparent view work without any hardware."))
     jars = {s: [m["name"] for m in ss.meds if storage.slot_of(m) == s] for s in box_bridge.SLOTS}
-    st.write(" · ".join(f"**{storage.SLOT_NAMES[s]} jar ({s})**: {', '.join(v) or 'empty'}" for s, v in jars.items()))
+    st.write(" · ".join(f"**{t(storage.SLOT_NAMES[s])} ({s})**: {', '.join(v) or t('empty')}"
+                        for s, v in jars.items()))
     c = st.columns(3)
     for col, s in zip(c, box_bridge.SLOTS):
-        if col.button(f"Simulate TAKEN:{s}", key=f"sim_{s}", width="stretch"):
+        if col.button(t("Simulate TAKEN:{slot}", slot=s), key=f"sim_{s}", width="stretch"):
             box_bridge.record_event(s, "app test button")
             st.rerun()
-        if col.button(f"Send DUE:{s} to box", key=f"due_{s}", width="stretch"):
+        if col.button(t("Send DUE:{slot} to box", slot=s), key=f"due_{s}", width="stretch"):
             box_bridge.send_command(f"DUE:{s}")
-            st.toast(f"Queued DUE:{s} for the box")
+            st.toast(t("Queued DUE:{slot} for the box", slot=s))
     if state.get("events"):
-        st.caption("Recent box events: " + ", ".join(f"TAKEN:{e['slot']} at {e['at'][11:16]}"
-                                                      for e in state["events"][-6:]))
+        st.caption(t("Recent box events") + ": " + ", ".join(f"TAKEN:{e['slot']} {e['at'][11:16]}"
+                                                            for e in state["events"][-6:]))
 
 
 def schedule_editor():
     """Family edits the schedule. Every field from the plan: dose, purpose, food, frequency, dates, stock."""
-    st.markdown("#### ⚙️ Manage Medicine Schedule")
+    st.markdown(f"#### {t('⚙️ Manage Medicine Schedule')}")
     fields = ["id", "name", "purpose", "dose", "time", "food", "frequency", "start_date", "end_date",
               "tablets_left", "notes"]
     df = pd.DataFrame([{k: m.get(k) for k in fields} for m in ss.meds], columns=fields)
@@ -454,15 +483,19 @@ def schedule_editor():
     edited = st.data_editor(df, num_rows="dynamic", width="stretch", hide_index=True, key="sched",
                             column_config={
                                 "id": st.column_config.TextColumn("id", disabled=True, width="small"),
-                                "time": st.column_config.TextColumn("Time (e.g. 08:00 AM)"),
-                                "food": st.column_config.SelectboxColumn("Food", options=["before", "after", "any"]),
+                                "name": st.column_config.TextColumn(t("Medicine")),
+                                "purpose": st.column_config.TextColumn(t("Purpose (e.g. BP, sugar)")),
+                                "dose": st.column_config.TextColumn(t("Dose")),
+                                "time": st.column_config.TextColumn(t("Time (e.g. 08:00 AM)")),
+                                "food": st.column_config.SelectboxColumn(t("Food"), options=["before", "after", "any"]),
                                 "frequency": st.column_config.SelectboxColumn(
-                                    "Frequency", options=["daily", "alternate", "weekly"]),
-                                "start_date": st.column_config.DateColumn("Start"),
-                                "end_date": st.column_config.DateColumn("End (blank = ongoing)"),
-                                "tablets_left": st.column_config.NumberColumn("Tablets in jar", min_value=0, step=1),
+                                    t("Frequency"), options=["daily", "alternate", "weekly"]),
+                                "start_date": st.column_config.DateColumn(t("Start")),
+                                "end_date": st.column_config.DateColumn(t("End (blank = ongoing)")),
+                                "tablets_left": st.column_config.NumberColumn(t("Tablets in jar"), min_value=0, step=1),
+                                "notes": st.column_config.TextColumn(t("Notes")),
                             })
-    if st.button("💾 Save schedule", type="primary"):
+    if st.button(t("💾 Save schedule"), type="primary"):
         old = {m["id"]: m for m in ss.meds}
         new_meds = []
         for r in edited.to_dict("records"):
@@ -478,16 +511,16 @@ def schedule_editor():
             new_meds.append(med)
         ss.meds[:] = new_meds
         save_all()
-        st.success("Schedule saved and synced to MediBol's memory.")
+        st.success(t("Schedule saved and synced to MediBol's memory."))
         st.rerun()
 
 
 def prescription_upload():
     """Photo -> Groq vision -> editable table -> saved ONLY after a family member confirms."""
-    st.markdown("#### 📷 Add medicines from a prescription photo")
-    photo = st.file_uploader("Upload a clear photo of the prescription", type=["jpg", "jpeg", "png", "webp"])
-    if photo and st.button("🔍 Read prescription"):
-        with st.spinner("Reading the prescription…"):
+    st.markdown(f"#### {t('📷 Add medicines from a prescription photo')}")
+    photo = st.file_uploader(t("Upload a clear photo of the prescription"), type=["jpg", "jpeg", "png", "webp"])
+    if photo and st.button(t("🔍 Read prescription")):
+        with st.spinner(t("Reading the prescription…")):
             try:
                 found = ai.extract_prescription(photo.getvalue(), photo.type or "image/jpeg")
                 ss.pending_rx = pd.DataFrame([{
@@ -498,22 +531,28 @@ def prescription_upload():
                     "days": int(f["days"]) if str(f.get("days") or "").isdigit() else None,
                     "tablets_left": None, "notes": f.get("notes", "")} for f in found])
                 if not found:
-                    st.warning("No medicines found. Try a clearer photo, or add them in the Schedule tab.")
+                    st.warning(t("No medicines found. Try a clearer photo, or add them in the Schedule tab."))
             except Exception as e:
-                st.error(f"Could not read the photo: {e}")
+                st.error(t("Could not read the photo: {err}", err=e))
 
     if ss.pending_rx is not None and len(ss.pending_rx):
-        st.info("Please check every row against the paper prescription. Fix anything wrong before saving.")
+        st.info(t("Please check every row against the paper prescription. Fix anything wrong before saving."))
         edited = st.data_editor(ss.pending_rx, num_rows="dynamic", width="stretch", key="rx_edit",
                                 column_config={
-                                    "food": st.column_config.SelectboxColumn(options=["before", "after", "any"]),
+                                    "name": st.column_config.TextColumn(t("Medicine")),
+                                    "purpose": st.column_config.TextColumn(t("Purpose (e.g. BP, sugar)")),
+                                    "dose": st.column_config.TextColumn(t("Dose")),
+                                    "time": st.column_config.TextColumn(t("Time (e.g. 08:00 AM)")),
+                                    "food": st.column_config.SelectboxColumn(t("Food"),
+                                                                             options=["before", "after", "any"]),
                                     "frequency": st.column_config.SelectboxColumn(
-                                        options=["daily", "alternate", "weekly"]),
-                                    "days": st.column_config.NumberColumn("Days (blank = ongoing)", min_value=1),
-                                    "tablets_left": st.column_config.NumberColumn("Tablets in jar", min_value=0)})
-        ok = st.checkbox("I am a family member and I have checked these medicines against the prescription.")
+                                        t("Frequency"), options=["daily", "alternate", "weekly"]),
+                                    "days": st.column_config.NumberColumn(t("Days (blank = ongoing)"), min_value=1),
+                                    "tablets_left": st.column_config.NumberColumn(t("Tablets in jar"), min_value=0),
+                                    "notes": st.column_config.TextColumn(t("Notes"))})
+        ok = st.checkbox(t("I am a family member and I have checked these medicines against the prescription."))
         c1, c2 = st.columns(2)
-        if c1.button("✅ Confirm & save", type="primary", disabled=not ok):
+        if c1.button(t("✅ Confirm & save"), type="primary", disabled=not ok):
             for r in edited.to_dict("records"):
                 if not r.get("name"):
                     continue
@@ -527,9 +566,9 @@ def prescription_upload():
                                                notes=r.get("notes") or ""))
             ss.pending_rx = None
             save_all()
-            st.success("Saved! MediBol's memory (Moss) now knows these medicines.")
+            st.success(t("Saved! MediBol's memory (Moss) now knows these medicines."))
             st.rerun()
-        if c2.button("Discard"):
+        if c2.button(t("Discard")):
             ss.pending_rx = None
             st.rerun()
 
@@ -539,25 +578,44 @@ def profile_form():
     p = ss.profile
     with st.form("profile"):
         c1, c2 = st.columns(2)
-        name = c1.text_input("Patient name", p["name"])
-        address_as = c2.text_input("How should MediBol address them? (e.g. Dadi ji, Amma, Sir)", p["address_as"])
+        name = c1.text_input(t("Patient name"), p["name"])
+        address_as = c2.text_input(t("How should MediBol address them? (e.g. Dadi ji, Amma, Sir)"), p["address_as"])
         codes = list(ai.LANG_NAMES)
-        language = c1.selectbox("Preferred language for reminders", codes, index=codes.index(p["language"])
+        language = c1.selectbox(t("Preferred language for reminders"), codes, index=codes.index(p["language"])
                                 if p["language"] in codes else 0, format_func=lambda c: ai.LANG_NAMES[c])
-        family = c2.text_input("Family member name", p.get("family_name", ""))
-        contact = c1.text_input("Family contact (shown on SOS)", p.get("family_contact", ""))
-        if st.form_submit_button("Save profile", type="primary"):
+        family = c2.text_input(t("Family member name"), p.get("family_name", ""))
+        contact = c1.text_input(t("Family contact (shown on SOS)"), p.get("family_contact", ""))
+        if st.form_submit_button(t("Save profile"), type="primary"):
             p.update(name=name, address_as=address_as, language=language, family_name=family,
                      family_contact=contact)
             storage.save_profile(p)
-            st.success("Profile saved.")
+            st.success(t("Profile saved."))
 
+
+# ---------------------------------------------------------------- top bar: view + language
+NATIVE = {"en": "English", "hi": "हिन्दी", "bn": "বাংলা", "ta": "தமிழ்", "te": "తెలుగు", "mr": "मराठी",
+          "kn": "ಕನ್ನಡ", "ml": "മലയാളം", "gu": "ગુજરાતી", "pa": "ਪੰਜਾਬੀ", "ur": "اردو", "ne": "नेपाली",
+          "as": "অসমীয়া", "or": "ଓଡ଼ିଆ"}   # each language written in its own script, so anyone can find theirs
+
+html(f"""<div class="hero"><h1>💊 MediBol</h1>
+<p>{t("Voice-first medicine companion")} · {t("Namaste")} 🙏 · {now():%I:%M %p}</p></div>""")
+
+view_col, lang_col = st.columns([3, 1.4], vertical_alignment="center")
+with view_col:
+    views = {"gp": t("👵 Grandparent view"), "fam": t("👨‍👩‍👧 Family view")}
+    view = st.segmented_control("View", list(views), format_func=views.get, default="gp",
+                                label_visibility="collapsed", key="view") or "gp"
+with lang_col:
+    # ONE language picker for the whole app: screen text, mic language and spoken reminders.
+    st.selectbox("🌐 Language", ["auto"] + list(ai.LANG_NAMES), key="app_lang",
+                 label_visibility="collapsed",
+                 format_func=lambda c: "🌐 Auto (English screen)" if c == "auto" else f"🌐 {NATIVE.get(c, c)}")
 
 # ---------------------------------------------------------------- sidebar: demo + status
 with st.sidebar:
-    st.header("⏩ Demo mode")
-    st.caption("Fast-forward the clock to show reminders, repeats and family alerts.")
-    st.markdown(f"**Clock:** {now():%a %d %b, %I:%M %p}" + (" *(demo)*" if ss.clock_offset_min else ""))
+    st.header(t("⏩ Demo mode"))
+    st.caption(t("Fast-forward the clock to show reminders, repeats and family alerts."))
+    st.markdown(f"**{t('Clock')}:** {now():%a %d %b, %I:%M %p}" + (f" *({t('demo')})*" if ss.clock_offset_min else ""))
     b1, b2, b3 = st.columns(3)
     if b1.button("+10m"):
         ss.clock_offset_min += 10
@@ -568,17 +626,17 @@ with st.sidebar:
     if b3.button("+1h"):
         ss.clock_offset_min += 60
         st.rerun()
-    if st.button("⏭️ Jump to next dose", width="stretch"):
+    if st.button(t("⏭️ Jump to next dose"), width="stretch"):
         upcoming = [doses.due_at(m, now().date()) for m, e, s in doses.today_doses(ss.meds, ss.log, now())
                     if s == "upcoming"]
         if upcoming:
             ss.clock_offset_min += int((min(upcoming) - now()).total_seconds() // 60) + 1
         st.rerun()
     c1, c2 = st.columns(2)
-    if c1.button("Real time"):
+    if c1.button(t("Real time")):
         ss.clock_offset_min = 0
         st.rerun()
-    if c2.button("Reset today"):
+    if c2.button(t("Reset today")):
         # Clear today's dose records so the demo can start fresh (history of other days kept).
         today_prefix = now().date().isoformat()
         for k in [k for k in ss.log if k.startswith(today_prefix)]:
@@ -588,35 +646,29 @@ with st.sidebar:
         st.rerun()
 
     st.divider()
-    st.header("👨‍👩‍👧 Family Dashboard")
+    st.header(t("👨‍👩‍👧 Family Dashboard"))
     for med, entry, state in doses.today_doses(ss.meds, ss.log, now()):
-        label = doses.STATES[state][0]
+        label = state_label(state)
         if state == "taken":
             st.success(f"{label}: {med['name']}")
         elif state in ("voice_only", "box_only"):
             st.warning(f"{med['name']}: {label}")
         elif state == "skipped":
-            st.info(f"Skipped: {med['name']} - “{entry['skip_reason']}”")
+            st.info(f"{label}: {med['name']} - “{entry['skip_reason']}”")
         elif state in ("due", "missed"):
-            st.error(f"{label}: {med['name']} at {med['time']}")
+            st.error(f"{label}: {med['name']} · {med['time']}")
         else:
-            st.write(f"Upcoming: {med['name']} at {med['time']}")
+            st.write(f"{label}: {med['name']} · {med['time']}")
 
     st.divider()
     st.caption(f"🧠 AI (Groq): {ai.status()}")
-    st.caption(f"🔎 Moss memory: {knowledge.memory.status()}")
+    st.caption(f"🔎 Moss: {knowledge.memory.status()}")
 
 # ---------------------------------------------------------------- main page
-html(f"""<div class="hero"><h1>💊 MediBol</h1>
-<p>Voice-first medicine companion · बोलिए, अपनी भाषा में · Namaste 🙏 · {now():%I:%M %p}</p></div>""")
-
-view = st.segmented_control("View", ["👵 Grandparent view", "👨‍👩‍👧 Family view"], default="👵 Grandparent view",
-                            label_visibility="collapsed", key="view") or "👵 Grandparent view"
-
 reminder_tick()                       # check reminders on every run and every 15 s
 rows = doses.today_doses(ss.meds, ss.log, now())
 
-if view.startswith("👵"):
+if view == "gp":
     grandparent_view(rows)
 else:
     family_view(rows)

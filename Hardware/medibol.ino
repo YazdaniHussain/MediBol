@@ -145,4 +145,5 @@ void loop() {
     Serial.print(" | Night: ");
     Serial.println(weights[2]);
   }
+  
 }

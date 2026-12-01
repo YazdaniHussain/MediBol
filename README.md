@@ -23,13 +23,26 @@ confirm each dose:
 A dose counts as **Taken ✔✔ only when both checks agree**. If only one happened,
 the family sees a partial state such as *"Said taken · box not opened"*.
 
+## Demo
+
+Both recordings are stored in this repository.
+
+| Recording | What it shows | Open |
+|---|---|---|
+| **MediBol app** (1 min 45 s) | Voice in Indian languages, whole-app language switch, two-check doses, family dashboard | [`medibol_demo.mp4`](medibol_demo.mp4) · [view on GitHub](https://github.com/YazdaniHussain/MediBol/blob/main/medibol_demo.mp4) |
+| **Smart box in Tinkercad** | Arduino jars, LEDs and buzzer reacting to the weight sensors | [`Hardware/medibol-2.mp4`](Hardware/medibol-2.mp4) · [view on GitHub](https://github.com/YazdaniHussain/MediBol/blob/main/Hardware/medibol-2.mp4) |
+
+GitHub doesn't play videos stored in a repo inside the README itself. Click a link to open the file
+page, then use **View raw** or **Download** if the player doesn't start. The app recording was
+compressed (H.264, CRF 28) from a 77 MB screen capture to 5 MB; the full-size original is kept out of git.
+
 ## Features
 
 **Any language in, same language out**
-- Groq Whisper auto-detects the spoken language. An optional "I am speaking" picker next to the
-  mic can force a language when similar-sounding languages get confused. A Groq LLM works out the intent (taken / question /
-  skip with a reason / SOS / greeting) and writes the reply in the patient's language and script.
-- Models: Groq `whisper-large-v3` (speech; the turbo model mistook Telugu for Hindi in our tests), `openai/gpt-oss-120b` (chat), `qwen/qwen3.8-27b` (vision).
+- Groq Whisper auto-detects the spoken language. Choosing a language in the picker at the top forces
+  it, which helps when similar-sounding languages get confused. A Groq LLM works out the intent (taken /
+  question / skip with a reason / SOS / greeting) and writes the reply in the patient's language and script.
+- Models: Groq `whisper-large-v3` (speech; the turbo model mistook Telugu for Hindi in our tests), `openai/gpt-oss-120b` (understanding), `openai/gpt-oss-20b` (writing answers), `qwen/qwen3.8-27b` (vision).
   If Groq retires a model, MediBol automatically switches to a backup, and the sidebar shows the AI status.
 - Mixed-language speech works ("నేను BP tablet తీసుకున్నాను"). Replies keep the patient's script:
   Devanagari gets Devanagari, Hinglish gets Hinglish.
@@ -44,6 +57,15 @@ the family sees a partial state such as *"Said taken · box not opened"*.
 - **Safety rule:** MediBol never advises skipping, stopping or changing a medicine. Skip reasons
   ("I feel dizzy") are recorded, shown to the family, and the patient is told the doctor decides.
   A final safety check replaces any reply that sounds like dosing advice.
+
+**The whole app in your language**
+- One language picker at the top, with each language written in its own script (తెలుగు, हिन्दी, தமிழ், বাংলা …).
+  It switches every screen text in both views: buttons, cards, statuses, tables, weekday names and the
+  family dashboard. It also sets the mic's language and the language of spoken reminders and warnings.
+- Translations are generated once by the LLM (`python i18n.py build`) and saved as `i18n/<lang>.json`
+  in the repo. Switching is instant, works offline and uses no AI quota. Key medical words in Telugu
+  and Hindi were checked and corrected by hand (e.g. "Due now" means *take* now, not *give* now).
+- `t("English text")` in the code looks up the chosen language. Anything missing falls back to English.
 
 **Reminders that speak**
 - At due time, a spoken reminder plays in the patient's language and the box gets `DUE:x`
@@ -66,21 +88,22 @@ the family sees a partial state such as *"Said taken · box not opened"*.
 
 **Made for elders and for demos**
 - **Grandparent view:** a **big round red mic at the top** (tap, speak, tap again), a big round
-  **SOS** button beside it, then a large "next medicine" card and jar pictures with LED colours. **Family view:** the dashboard and setup screens.
+  **SOS** button beside it, then a large "next medicine" card and jar pictures with LED colours.
+- **Family view:** the dashboard and setup screens.
 - **Demo mode:** fast-forward the clock (+10 min / +30 min / +1 hr / jump to next dose) to show
   reminders, repeats and family alerts in seconds.
 
 ## How Wispr Flow is used
 
-The **primary input is a "Speak or dictate" box** (`st.chat_input`) built for
-[Wispr Flow](https://wisprflow.ai). The patient (or a family member) clicks the box, holds the
-Wispr Flow dictation hotkey and speaks in any language. Wispr Flow types clean text into the box,
+Right under the conversation there is a **"type / dictate with Wispr Flow" box** (`st.chat_input`)
+built for [Wispr Flow](https://wisprflow.ai). The patient or a family member clicks the box, holds
+the Wispr Flow dictation hotkey and speaks in any language. Wispr Flow types clean text into the box,
 and that text goes through exactly the same pipeline as the microphone.
 
 - Wispr Flow works at the keyboard level on the user's computer. **MediBol does not call a Wispr
   Flow API, and we do not claim one.** We designed the input flow around dictation.
-- **Fallback:** if Wispr Flow isn't installed, the in-app mic records audio, and Groq Whisper
-  transcribes it and detects the language.
+- For elders who don't use a computer keyboard, the **big round mic** at the top records audio in the
+  app, and Groq Whisper transcribes it and detects the language. Both inputs give the same result.
 
 ## How Moss is used
 
@@ -142,6 +165,7 @@ flowchart LR
 | `doses.py` | Dose states, two-check rule, reminders (10 / 30 min), wrong jar, 7-day history |
 | `storage.py` | JSON storage, schedule rules (frequency and dates), upgrades version-1 data |
 | `speech.py` | gTTS voice output with English fallback |
+| `i18n.py` | Whole-app translation: `t()` lookup + `python i18n.py build` to generate `i18n/*.json` |
 | `alerts.py` | Family alerts (dashboard + optional phone push) |
 | `box_bridge.py` | Arduino ↔ app link: serial, simulate or file mode |
 | `Hardware/` | Arduino sketch, wiring, protocol, Tinkercad steps ([Hardware/README.md](Hardware/README.md)) |
@@ -201,6 +225,9 @@ MediBol switches to another model at once instead of waiting.
   the page has been clicked once. Phone alerts require `FAMILY_ALERT_URL`.
 - Without a Groq key, understanding falls back to rules that cover Hindi, Hinglish, English and
   common condition words in other scripts. Other languages get English template replies.
+- Screen translations were machine-generated. Telugu and Hindi were spot-checked by hand, the others
+  should be reviewed by a native speaker. Streamlit's own built-in texts (e.g. "Browse files" in the
+  uploader) and medicine data entered by the family stay as typed.
 - Hand-written prescriptions can be misread by the vision model. That is why the family must review and confirm.
 - The hardware is simulated in Tinkercad (potentiometers instead of load cells). Tinkercad can't
   reach the PC's serial port, so the demo relays lines through `box_bridge.py --simulate`.
@@ -224,11 +251,15 @@ MediBol switches to another model at once instead of waiting.
 | `"li"` matched inside "like"; the first medicine always won | Whole-word matching, every medicine mentioned, multilingual "bp / sugar / thyroid" |
 | Only "taken" was understood | Taken, questions, skip with reason, SOS, greetings and small talk, clarifying questions |
 | No safety rules | Never advises skipping or changing medicine, and a safety guard checks every reply |
-| Microphone only | **Wispr Flow "Speak or dictate" box** as primary input, mic as fallback |
-| No knowledge of the prescription | **Moss** index of the confirmed prescription; questions answered only from Moss results |
+| Small microphone widget only | **Big round mic at the top** + **Wispr Flow dictation box** (same pipeline) |
+| No knowledge of the prescription | **Moss** index of the confirmed prescription finds the medicine; today's status comes from the live dose log; answers use only these facts |
 | Typed schedule: name and time | Prescription **photo → vision → family-confirmed table**; dose, purpose, food, frequency, stock |
 | Status never reset; "Missed" shown before the due time | Daily dose log, real states, **7-day history** |
 | No reminders | Spoken reminders in the patient's language, repeat at 10 min, family alert at 30 min, wrong-jar warning |
 | Box and app separate | **Serial protocol** (`TAKEN` / `DUE`), `box_bridge.py`, **two-check confirmation**, Virtual Box |
 | One plain page | Grandparent / Family views, jar visuals with LED colours, SOS, demo fast-forward |
+| English screen only | **Whole app in 14 languages** (English + 13 Indian) from one picker: screen, mic and spoken reminders (`i18n/`) |
+| Fixed form of address | No assumed name or relation; a polite "you" in the patient's language unless the family sets one |
+| — | Replies in about **1 s** (Moss never blocks, two Groq models share the free-plan limits) |
+| — | Automatic Groq model fallback when a model is retired or rate-limited; real AI status in the sidebar |
 | API key pasted in the code | Env vars, `.env.example`, `.gitignore` |

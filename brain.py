@@ -10,6 +10,7 @@ brain.py - the conversation pipeline. Mic and typed/dictated text both come here
 import re
 
 import ai
+import i18n
 import alerts
 import doses
 import knowledge
@@ -60,11 +61,17 @@ SLOT_WORDS = {"en": {"M": "morning", "A": "afternoon", "N": "night"},
 
 
 def med_words(med, lang):
-    """Fill-in words for a medicine (food timing, jar name) in English or Hindi."""
+    """Fill-in words for a medicine (food timing, jar name) in the patient's language."""
     lg = lang if lang in FOOD_WORDS else "en"
+    food = FOOD_WORDS[lg].get(med.get("food"), "")
+    slot = SLOT_WORDS[lg][storage.slot_of(med)]
+    if lang not in FOOD_WORDS:                 # e.g. Telugu: use the translation files
+        cat = i18n._catalog(lang)
+        food = cat.get(food, food)
+        slot_en = storage.SLOT_NAMES[storage.slot_of(med)]
+        slot = cat.get(slot_en, slot)
     return {"name": med["name"], "purpose": med.get("purpose") or "your health",
-            "dose": med.get("dose", "1 tablet"), "time": med["time"],
-            "food": FOOD_WORDS[lg].get(med.get("food"), ""), "slot": SLOT_WORDS[lg][storage.slot_of(med)]}
+            "dose": med.get("dose", "1 tablet"), "time": med["time"], "food": food, "slot": slot}
 
 
 def tpl(key, lang, **kw):
@@ -73,7 +80,9 @@ def tpl(key, lang, **kw):
     If no form of address is set, the {addr} slot is removed cleanly:
     'Wonderful, {addr}! I have...' -> 'Wonderful! I have...'."""
     table = TEMPLATES[key]
-    text = table.get(lang, table["en"])
+    # Hindi/English are written above; other languages come from the ready-made
+    # translation files (i18n/<lang>.json) - instant and offline.
+    text = table.get(lang) or i18n._catalog(lang).get(table["en"]) or table["en"]
     if not kw.get("addr"):
         text = re.sub(r"^\{addr\},\s*", "", text)      # "{addr}, it is time" -> "it is time"
         text = re.sub(r",\s*\{addr\}", "", text)        # "Wonderful, {addr}!" -> "Wonderful!"
@@ -92,8 +101,8 @@ def local(key, lang, **kw):
     Hindi/English come from the templates above. Any other language (Telugu,
     Tamil, Bengali...) is translated once by the LLM and cached, so a Telugu
     speaker never gets a Hindi or English reply. Offline -> English."""
-    if lang in ("en", "hi"):
-        return tpl(key, lang, **kw)
+    if lang in ("en", "hi") or TEMPLATES[key]["en"] in i18n._catalog(lang):
+        return tpl(key, lang, **kw)            # ready-made translation: no AI call needed
     en = tpl(key, "en", **kw)
     if (en, lang) not in _translation_cache:
         try:
@@ -106,8 +115,8 @@ def local(key, lang, **kw):
 def say(key, lang, addr, med=None):
     """Reminder/box message for one medicine -> (text in patient's language, English text)."""
     en = tpl(key, "en", addr=addr, **(med_words(med, "en") if med else {}))
-    if lang == "hi":
-        return tpl(key, "hi", addr=addr, **(med_words(med, "hi") if med else {})), en
+    if lang == "hi" or TEMPLATES[key]["en"] in i18n._catalog(lang):
+        return tpl(key, lang, addr=addr, **(med_words(med, lang) if med else {})), en
     return local(key, lang, addr=addr, **(med_words(med, "en") if med else {})), en
 
 
