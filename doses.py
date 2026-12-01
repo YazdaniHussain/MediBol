@@ -128,17 +128,22 @@ def check_reminders(meds, log, now):
     return actions
 
 
-def wrong_jar_message(med, log, now):
-    """If the patient opens a jar at the wrong time, return a warning (English)."""
-    entry = storage.get_entry(log, now.date(), med["id"])
-    slot = storage.SLOT_NAMES[storage.slot_of(med)].lower()
+def wrong_jar_kind(med, log, now):
+    """Is the patient opening this jar at the wrong time?
+
+    Returns None if it is fine, otherwise the kind of warning:
+      'not_today' - medicine is not scheduled today (alternate day / weekly / course over)
+      'already'   - the tablet was already taken out today
+      'early'     - more than 60 minutes before its time (e.g. night jar in the morning)
+    The app turns the kind into a spoken warning in the patient's language."""
     if not storage.is_scheduled(med, now.date()):
-        return f"Wait! {med['name']} is not for today."
+        return "not_today"
+    entry = storage.get_entry(log, now.date(), med["id"])
     if entry.get("box_at"):
-        return f"You have already taken {med['name']} today."
+        return "already"
     early = (due_at(med, now.date()) - now).total_seconds() / 60
     if early > config.EARLY_WINDOW_MIN:
-        return f"Wait! This is your {slot} medicine ({med['name']}, {med['time']}). Not now."
+        return "early"
     return None
 
 

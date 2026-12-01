@@ -1,0 +1,8 @@
+# Light, high-contrast theme that is easy to read for elders.
+[theme]
+base = "light"
+primaryColor = "#0f766e"
+backgroundColor = "#f6f7fb"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#0f172a"
+font = "sans serif"

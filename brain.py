@@ -33,7 +33,56 @@ TEMPLATES = {
     "next": {"en": "Your next medicine is {name} at {time}.", "hi": "आपकी अगली दवा {name} है, {time} बजे।"},
     "unclear": {"en": "Sorry {addr}, I didn't quite get that. Did you take a medicine, or do you have a question?",
                 "hi": "माफ़ कीजिए {addr}, मैं समझ नहीं पाई। क्या आपने दवा ली, या कुछ पूछना है?"},
+    # --- spoken by the reminder engine and the box ---
+    "remind": {"en": "{addr}, it is time for your {name} for {purpose}: {dose}, {food}. "
+                     "Please take it from the {slot} jar.",
+               "hi": "{addr}, आपकी {name} ({purpose}) की दवा का समय हो गया है: {dose}, {food}। "
+                     "{slot} वाले डिब्बे से ले लीजिए।"},
+    "repeat": {"en": "Gentle reminder, {addr}: your {name} for {purpose} is still waiting.",
+               "hi": "{addr}, याद दिला रही हूँ, {name} ({purpose}) की दवा अभी बाकी है।"},
+    "early": {"en": "Wait {addr}! This is your {slot} medicine, {name}, for {time}. Please don't take it now.",
+              "hi": "रुकिए {addr}! यह आपकी {slot} की दवा है, {name}, {time} बजे वाली। अभी मत लीजिए।"},
+    "already": {"en": "{addr}, you have already taken {name} today. Please put it back.",
+                "hi": "{addr}, आप आज {name} पहले ही ले चुके हैं। इसे वापस रख दीजिए।"},
+    "not_today": {"en": "Wait {addr}! {name} is not for today. Please put it back.",
+                  "hi": "रुकिए {addr}! {name} आज की दवा नहीं है। इसे वापस रख दीजिए।"},
+    "box_ack": {"en": "Good, {addr}! {name} is out of the box. Tell me once you have taken it.",
+                "hi": "बढ़िया {addr}! {name} डिब्बे से निकाल ली। खा लें तो मुझे बता दीजिए।"},
 }
+
+# Words used inside the reminder templates.
+FOOD_WORDS = {"en": {"before": "before food", "after": "after food", "any": "with or without food"},
+              "hi": {"before": "खाने से पहले", "after": "खाने के बाद", "any": "कभी भी"}}
+SLOT_WORDS = {"en": {"M": "morning", "A": "afternoon", "N": "night"},
+              "hi": {"M": "सुबह", "A": "दोपहर", "N": "रात"}}
+
+
+def med_words(med, lang):
+    """Fill-in words for a medicine (food timing, jar name) in English or Hindi."""
+    lg = lang if lang in FOOD_WORDS else "en"
+    return {"name": med["name"], "purpose": med.get("purpose") or "your health",
+            "dose": med.get("dose", "1 tablet"), "time": med["time"],
+            "food": FOOD_WORDS[lg].get(med.get("food"), ""), "slot": SLOT_WORDS[lg][storage.slot_of(med)]}
+
+
+_translation_cache = {}
+
+
+def say(key, lang, addr, med=None):
+    """A ready-made message in the patient's language -> (text, text_en).
+
+    English/Hindi come from templates; other languages are translated once by
+    the LLM and cached; if that fails we fall back to English."""
+    kw = {"addr": addr, **(med_words(med, lang) if med else {})}
+    en = tpl(key, "en", **{**kw, **(med_words(med, "en") if med else {})})
+    if lang in ("en", "hi"):
+        return tpl(key, lang, **kw), en
+    if (en, lang) not in _translation_cache:
+        try:
+            _translation_cache[(en, lang)] = ai.translate(en, lang)
+        except Exception:
+            return en, en
+    return _translation_cache[(en, lang)], en
 
 
 def tpl(key, lang, **kw):

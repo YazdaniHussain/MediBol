@@ -211,3 +211,7 @@ def add_event(kind, text, when, med_id=None):
     events = load_events()
     events.append({"type": kind, "text": text, "at": when.isoformat(timespec="seconds"), "med_id": med_id})
     _write_json(config.EVENTS_FILE, events[-300:])  # keep the file small
+
+
+def save_events(events):
+    _write_json(config.EVENTS_FILE, events[-300:])
