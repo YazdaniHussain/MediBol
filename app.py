@@ -1,11 +1,14 @@
 import streamlit as st
-from gtts import gTTS
 import time
 import os
-import re
 import json
 from datetime import datetime, date
-from groq import Groq
+
+import ai            # Groq: Whisper speech-to-text + LLM (key comes from env var GROQ_API_KEY)
+import brain         # understands any language, replies in the same language, safety rules
+import doses         # dose states (taken / pending / missed / skipped)
+import speech        # gTTS voice replies
+import storage       # JSON files for medicines, log, profile
 
 # --- PAGE CONFIG ---
 st.set_page_config(page_title="MediBol", page_icon="💊", layout="wide")
@@ -24,44 +27,25 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # --- 1. GROQ WHISPER SETUP ---
-# PASTE YOUR GROQ API KEY HERE
-GROQ_API_KEY = "ANY_AI_TOOL_API_KEY"
-client = Groq(api_key=GROQ_API_KEY)
+# The API key is read from the GROQ_API_KEY environment variable (see .env.example).
+# Never paste keys into the code.
+if not ai.ai_available():
+    st.warning("GROQ_API_KEY is not set: voice input and AI replies are off; typed rule-based replies still work.")
 
-def transcribe_audio(audio_bytes):
-    with open("temp_audio.wav", "wb") as f:
-        f.write(audio_bytes.getvalue())
-    try:
-        with open("temp_audio.wav", "rb") as file:
-            transcription = client.audio.transcriptions.create(
-                file=("temp_audio.wav", file.read()),
-                model="whisper-large-v3-turbo",
-            )
-        return transcription.text
-    finally:
-        if os.path.exists("temp_audio.wav"):
-            os.remove("temp_audio.wav")
-
-# --- 2. DATA PERSISTENCE (JSON Storage) ---
-DATA_FILE = "meds_data.json"
-
-def load_data():
-    if os.path.exists(DATA_FILE):
-        with open(DATA_FILE, "r") as f:
-            return json.load(f)
-    return [
-        {"name": "Metformin (Sugar)", "time": "08:00 AM", "start_date": str(date.today()), "end_date": "2024-12-31", "status": "Pending"},
-        {"name": "Amlodipine (BP)", "time": "09:00 AM", "start_date": str(date.today()), "end_date": "2024-12-31", "status": "Pending"},
-        {"name": "Thyronorm (Thyroid)", "time": "07:00 AM", "start_date": str(date.today()), "end_date": "2024-12-31", "status": "Pending"}
-    ]
-
-def save_data(data):
-    with open(DATA_FILE, "w") as f:
-        json.dump(data, f)
+# --- 2. DATA PERSISTENCE (JSON Storage, see storage.py) ---
+# storage.load_meds() also upgrades v1 records (adds purpose, dose, food, ...).
+load_data = storage.load_meds
+save_data = storage.save_meds
 
 # Initialize Session State
 if 'meds' not in st.session_state:
     st.session_state.meds = load_data()
+if 'log' not in st.session_state:
+    st.session_state.log = storage.load_log()
+if 'profile' not in st.session_state:
+    st.session_state.profile = storage.load_profile()
+if 'reply_audio' not in st.session_state:
+    st.session_state.reply_audio = None
 if 'chat_history' not in st.session_state:
     st.session_state.chat_history = []
 if 'last_processed_audio' not in st.session_state:
@@ -75,19 +59,18 @@ st.subheader("Voice First Medicine Box for Grandparents")
 
 with st.expander("⚙️ Manage Medicine Schedule (Add Dates)"):
     with st.form("add_medicine_form", clear_on_submit=True):
-        col1, col2, col3, col4 = st.columns(4)
+        col1, col2, col3, col4, col5 = st.columns(5)
         with col1: new_med_name = st.text_input("Medicine Name")
+        with col5: new_med_purpose = st.text_input("Purpose (e.g. BP, sugar)")
         with col2: new_med_time = st.text_input("Time (e.g., 10:00 AM)")
         with col3: start_date = st.date_input("Start Date")
         with col4: end_date = st.date_input("End Date")
         
         submitted = st.form_submit_button("Add Medicine")
         if submitted and new_med_name and new_med_time:
-            st.session_state.meds.append({
-                "name": new_med_name, "time": new_med_time, 
-                "start_date": str(start_date), "end_date": str(end_date), 
-                "status": "Pending"
-            })
+            st.session_state.meds.append(storage.new_med(
+                new_med_name, new_med_purpose, new_med_time,
+                start_date=start_date, end_date=end_date))
             save_data(st.session_state.meds)
             st.success(f"Added {new_med_name}!")
             time.sleep(1)
@@ -100,12 +83,19 @@ if st.session_state.meds:
     for i, med in enumerate(st.session_state.meds):
         with cols[i]:
             st.markdown(f"#### {med['name']}")
-            st.write(f"⏰ {med['time']}")
-            st.caption(f"{med['start_date']} to {med['end_date']}")
-            if med['status'] == "Pending":
-                st.error("🔴 Pending")
+            st.write(f"⏰ {med['time']} · {med.get('purpose', '')}")
+            st.caption(f"{med['start_date']} to {med['end_date'] or 'ongoing'}")
+            entry = storage.get_entry(st.session_state.log, date.today(), med['id'])
+            state = doses.state_of(med, entry, datetime.now())
+            label = doses.STATES[state][0]
+            if state in ("taken", "voice_only", "box_only"):
+                st.success(f"🟢 {label}")
+            elif state == "skipped":
+                st.info(f"⏭️ {label}: {entry['skip_reason']}")
+            elif state == "upcoming":
+                st.write(f"⚪ {label}")
             else:
-                st.success("🟢 Taken")
+                st.error(f"🔴 {label}")
 else:
     st.info("No medicines scheduled.")
 
@@ -124,50 +114,41 @@ if audio_value:
     if current_audio_hash != st.session_state.last_processed_audio:
         st.session_state.last_processed_audio = current_audio_hash
         with st.spinner("Listening..."):
-            transcribed_text = transcribe_audio(audio_value)
-            
+            # Whisper auto-detects the language (Hindi, Tamil, Bengali, ...).
+            try:
+                transcribed_text, detected_lang = ai.transcribe(audio_value.getvalue())
+            except Exception as e:
+                transcribed_text, detected_lang = None, None
+                st.error(f"Could not transcribe: {e}")
+
             if transcribed_text:
                 st.session_state.chat_history.append({"role": "user", "content": f"🎤 {transcribed_text}"})
-                text = transcribed_text.lower()
-                reply, lang_code = "", "en"
-                is_hindi = bool(re.search(r'[\u0900-\u097F]', transcribed_text)) or any(w in text for w in ["maine", "li", "liya", "goli", "dawa"])
-
-                updated = False
-                for med in st.session_state.meds:
-                    if any(word in text for word in med['name'].lower().split()) or (is_hindi and any(word in text for word in ["बीपी", "शुगर", "थायरॉइड", "bp", "sugar", "thyroid"])):
-                        med['status'] = "Taken"
-                        updated = True
-                        if is_hindi:
-                            lang_code = 'hi'
-                            reply = f"बहुत बढ़िया! {med['name']} की गोली ले ली गई है।"
-                        else:
-                            reply = f"Great! {med['name']} marked as taken."
-                        break
-                
-                if not updated:
-                    reply = "क्षमा करें, मुझे समझ नहीं आया।" if is_hindi else "I didn't catch that. Try again."
-                    if is_hindi: lang_code = 'hi'
-
-                if updated:
-                    save_data(st.session_state.meds)
-
-                st.session_state.chat_history.append({"role": "assistant", "content": reply})
-                tts = gTTS(text=reply, lang=lang_code, slow=False)
-                tts.save("response.mp3")
+                # brain.handle_message: understand -> act -> reply in the SAME language.
+                result = brain.handle_message(transcribed_text, st.session_state.meds, st.session_state.log,
+                                              st.session_state.profile, st.session_state.chat_history,
+                                              datetime.now(), lang_hint=detected_lang)
+                st.session_state.chat_history.append({"role": "assistant", "content": result["reply"]})
+                # Voice reply in the same language (English voice if gTTS can't speak it).
+                st.session_state.reply_audio, _ = speech.speak(result["reply"], result["lang"], result["reply_en"])
                 st.session_state.play_audio = True
                 st.rerun()
 
 if st.session_state.play_audio:
-    try:
-        st.audio("response.mp3", format="audio/mp3", autoplay=True)
-        st.session_state.play_audio = False 
-    except: pass
+    if st.session_state.reply_audio:
+        st.audio(st.session_state.reply_audio, format="audio/mp3", autoplay=True)
+    st.session_state.play_audio = False
 
 # --- 6. FAMILY DASHBOARD ---
 with st.sidebar:
     st.header("👨‍👩‍👧 Family Dashboard")
-    for med in st.session_state.meds:
-        if med['status'] == "Pending":
-            st.warning(f"Missed: {med['name']} at {med['time']}")
+    # Real states for today (v1 called everything "Missed", even before its time).
+    for med, entry, state in doses.today_doses(st.session_state.meds, st.session_state.log, datetime.now()):
+        label = doses.STATES[state][0]
+        if state in ("taken", "voice_only", "box_only"):
+            st.success(f"{label}: {med['name']}")
+        elif state == "skipped":
+            st.info(f"Skipped: {med['name']} - \"{entry['skip_reason']}\"")
+        elif state in ("due", "missed"):
+            st.warning(f"{label}: {med['name']} at {med['time']}")
         else:
-            st.success(f"Confirmed: {med['name']}")
+            st.write(f"Upcoming: {med['name']} at {med['time']}")

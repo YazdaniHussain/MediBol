@@ -1,2 +1,6 @@
-streamlit
+streamlit>=1.40
 gTTS
+groq
+python-dotenv
+requests
+pandas
