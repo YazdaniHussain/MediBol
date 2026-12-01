@@ -16,6 +16,7 @@ import streamlit as st
 
 import ai              # Groq: Whisper speech-to-text, LLM, vision (key from env var)
 import alerts          # family alerts (dashboard + optional phone push)
+import box_bridge      # link to the Arduino box (TAKEN events in, DUE commands out)
 import brain           # understand any language -> act -> reply in the same language
 import config
 import doses           # dose states, two-check rule, reminders, history
@@ -79,6 +80,7 @@ if "meds" not in ss:
     ss.clock_offset_min = 0                # DEMO MODE: minutes we fast-forwarded
     ss.pending_rx = None                   # prescription rows waiting for family confirmation
     ss.warning = None                      # last wrong-jar warning shown on screen
+    ss.box_last_id = box_bridge.latest_event_id()   # only react to box events from now on
     knowledge.sync(ss.meds, ss.log, datetime.now())   # push the prescription to Moss
 
 
@@ -141,6 +143,18 @@ def take_from_jar(med):
             speak_to_patient(text, en, icon="📦")
 
 
+def handle_box_event(slot):
+    """The real box (or the bridge) says jar M/A/N was emptied.
+
+    A jar can hold several medicines for that time of day. Every one that is
+    fine to take now gets its box check; if none is, warn about the wrong jar."""
+    in_jar = [m for m, e, s in doses.today_doses(ss.meds, ss.log, now()) if storage.slot_of(m) == slot]
+    in_jar = in_jar or [m for m in ss.meds if storage.slot_of(m) == slot]
+    ok = [m for m in in_jar if doses.wrong_jar_kind(m, ss.log, now()) is None]
+    for med in ok or in_jar[:1]:
+        take_from_jar(med)          # records the box check, or speaks the wrong-jar warning
+
+
 def press_sos():
     alerts.notify_family("sos", f"🆘 SOS pressed by {ss.profile['name']} at {now():%I:%M %p}", now())
     text, en = brain.tpl("sos", ss.profile.get("language", "en"), addr=addr()), brain.tpl("sos", "en", addr=addr())
@@ -150,9 +164,16 @@ def press_sos():
 # ---------------------------------------------------------------- reminder engine
 @st.fragment(run_every="15s")
 def reminder_tick():
-    """Runs every 15 s: speak due reminders, repeat after 10 min, alert family after 30 min."""
+    """Runs every 15 s: read the box, speak due reminders, repeat after 10 min, alert family after 30 min."""
+    # 1) Box -> app: tablets removed from the real/Tinkercad box since last check.
+    events = box_bridge.new_events(ss.box_last_id)
+    for ev in events:
+        handle_box_event(ev["slot"])
+        ss.box_last_id = ev["id"]
+
+    # 2) Reminders and family alerts.
     actions = doses.check_reminders(ss.meds, ss.log, now())
-    if not actions:
+    if not actions and not events:
         return
     lang = ss.profile.get("language", "en")
     spoken, spoken_en = [], []
@@ -162,6 +183,8 @@ def reminder_tick():
             text, en = brain.say("repeat" if a["repeat"] else "remind", lang, addr(), med)
             spoken.append(text)
             spoken_en.append(en)
+            if not a["repeat"]:
+                box_bridge.send_command(f"DUE:{storage.slot_of(med)}")   # light + beep that jar
         else:
             alerts.notify_family("family_alert", f"⏰ {ss.profile['name']} has not taken {med['name']} "
                                  f"({med['time']}) - {config.FAMILY_ALERT_MIN}+ min late.", now(), med["id"])
@@ -313,7 +336,7 @@ def family_view(rows):
         st.warning("💊 Low stock: " + ", ".join(f"{m['name']} ({m['tablets_left']} left)" for m in low))
 
     tabs = st.tabs(["📋 Today", "📅 7-day history", "🔔 Alerts", "💊 Schedule", "📷 Prescription photo",
-                    "👤 Profile"])
+                    "👤 Profile", "📦 Box link"])
 
     with tabs[0]:
         table = [{
@@ -349,6 +372,36 @@ def family_view(rows):
 
     with tabs[5]:
         profile_form()
+
+    with tabs[6]:
+        box_panel()
+
+
+def box_panel():
+    """Status of the physical box link + buttons to test it without hardware."""
+    state = box_bridge.read_state()
+    st.markdown("#### 📦 Smart box link")
+    if state.get("last_seen"):
+        age = (datetime.now() - datetime.fromisoformat(state["last_seen"])).total_seconds()
+        st.write(f"Bridge mode: **{state.get('mode')}** · last heard **{int(age)} s ago**"
+                 + (" 🟢" if age < 30 else " ⚪ (bridge not running?)"))
+    else:
+        st.info("No box connected yet. Run `python box_bridge.py --simulate` (Tinkercad) or "
+                "`python box_bridge.py --port COM3` (real Arduino). The Virtual Box jars in the "
+                "Grandparent view work without any hardware.")
+    jars = {s: [m["name"] for m in ss.meds if storage.slot_of(m) == s] for s in box_bridge.SLOTS}
+    st.write(" · ".join(f"**{storage.SLOT_NAMES[s]} jar ({s})**: {', '.join(v) or 'empty'}" for s, v in jars.items()))
+    c = st.columns(3)
+    for col, s in zip(c, box_bridge.SLOTS):
+        if col.button(f"Simulate TAKEN:{s}", key=f"sim_{s}", width="stretch"):
+            box_bridge.record_event(s, "app test button")
+            st.rerun()
+        if col.button(f"Send DUE:{s} to box", key=f"due_{s}", width="stretch"):
+            box_bridge.send_command(f"DUE:{s}")
+            st.toast(f"Queued DUE:{s} for the box")
+    if state.get("events"):
+        st.caption("Recent box events: " + ", ".join(f"TAKEN:{e['slot']} at {e['at'][11:16]}"
+                                                      for e in state["events"][-6:]))
 
 
 def schedule_editor():

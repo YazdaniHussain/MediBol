@@ -1,120 +1,114 @@
-MediBol – Smart Medicine Box for Grandparents
+# MediBol Box – Hardware (Arduino Uno / Tinkercad)
 
-Project Overview
+The MediBol box has three jars: **Morning (M)**, **Afternoon (A)** and **Night (N)**.
+Each jar has its own weight sensor and LED, and they share one piezo buzzer.
+When the app says a jar is due, its LED lights up and the buzzer beeps until the
+tablet is lifted out. The box then reports `TAKEN:<jar>` back to the app. This is
+the **second check** that a dose was taken; the first check is the patient's voice.
 
-MediBol is a smart medicine box designed to help elderly people manage their daily medication.
+In Tinkercad, each load cell is simulated by a **potentiometer**. A reading above
+500 means there is medicine in the jar, and 500 or below means the jar is empty.
 
-It contains three separate compartments:
+Demo video: [`medibol-2.mp4`](medibol-2.mp4)
 
-- Morning
-- Afternoon
-- Night
+## Components
 
-Each compartment has an individual simulated weight sensor and LED indicator. A shared piezo speaker provides an audible alert whenever medicine remains in any compartment.
+| Component | Quantity |
+|---|---|
+| Arduino Uno R3 | 1 |
+| Breadboard | 1 |
+| Potentiometers (simulated weight sensors) | 3 |
+| LEDs | 3 |
+| 220 Ω resistors | 3 |
+| Piezo speaker | 1 |
+| Jumper wires | as needed |
 
-The project demonstrates how IoT-based hardware can help improve medication management for grandparents.
+## Wiring
 
-Problem Statement
+| Part | Part pin | Arduino pin |
+|---|---|---|
+| Morning potentiometer | wiper (middle) | **A0** |
+| Afternoon potentiometer | wiper (middle) | **A1** |
+| Night potentiometer | wiper (middle) | **A2** |
+| All 3 potentiometers | outer pins | **5V** and **GND** |
+| Morning LED | anode (+, long leg) via 220 Ω | **D2** |
+| Afternoon LED | anode via 220 Ω | **D3** |
+| Night LED | anode via 220 Ω | **D4** |
+| All 3 LEDs | cathode (−, short leg) | **GND** |
+| Piezo | + | **D8** |
+| Piezo | − | **GND** |
 
-Elderly people sometimes forget whether they have taken their prescribed medicines. This can lead to missed doses or confusion about medication schedules.
+## Serial protocol (9600 baud, one message per line)
 
-MediBol aims to provide a simple hardware-based solution that indicates whether medicine remains in each compartment.
+| Direction | Message | Meaning |
+|---|---|---|
+| Box → App | `TAKEN:M` / `TAKEN:A` / `TAKEN:N` | That jar's weight dropped (tablet removed) |
+| Box → App | `Morning: 812 \| Afternoon: 300 \| Night: 900` | Sensor readings, every 2 s |
+| Box → App | `MEDIBOL READY`, `OK DUE:M`, `PONG` | Start-up and acknowledgements |
+| App → Box | `DUE:M` / `DUE:A` / `DUE:N` | Light that jar's LED and beep |
+| App → Box | `OFF:M` / `OFF:A` / `OFF:N` | Cancel a due jar |
+| App → Box | `PING` | Link check (box answers `PONG`) |
 
-Objectives
+**Two modes in the sketch**
+- **Stand-alone mode** (the same as version 1, before any `DUE` arrives): an LED is ON while its
+  jar has medicine, and the buzzer beeps while any jar has medicine.
+- **Linked mode** (after the first `DUE`): only the due jars light up and beep, so the patient
+  knows exactly which jar to open. Lifting the tablet sends `TAKEN:x` and stops the beep.
 
-- Provide three separate medicine compartments.
-- Monitor medicine presence using simulated weight sensors.
-- Display medicine status using individual LEDs.
-- Generate an audible alert when medicine remains.
-- Stop the alert when all three compartments are detected as empty.
+The buzzer is timed with `millis()` (a 700 ms on/off cycle) instead of `delay()`, so the box
+keeps reading sensors and Serial input while it beeps. A weight change has to last 300 ms
+before it counts, so a small wobble does not send a false `TAKEN`.
 
-Hardware Components
+## Run it in Tinkercad
 
-Component| Quantity
-Arduino Uno R3| 1
-Breadboard| 1
-Potentiometers (simulated weight sensors)| 3
-LEDs| 3
-220-ohm Resistors| 3
-Piezo Speaker| 1
-Jumper Wires| As required
+1. Open [Tinkercad Circuits](https://www.tinkercad.com/circuits) and build the wiring above,
+   or open the saved MediBol circuit.
+2. Click **Code**, choose **Text**, delete the default code, and paste in all of
+   [`medibol.ino`](medibol.ino). [`../tinkercad_hardware.cpp`](../tinkercad_hardware.cpp) is an identical copy.
+3. Click **Start Simulation**, then open the **Serial Monitor** at the bottom of the code panel.
+4. Turn all three potentiometers to the right (above 500). This fills the jars, and the
+   LEDs and buzzer behave as in version 1.
+5. Type `DUE:M` in the Serial Monitor box and press **Send**. Only the Morning LED blinks
+   and the buzzer beeps.
+6. Turn the Morning potentiometer down. The monitor prints `TAKEN:M` and the beeping stops.
 
-Pin Configuration
+### Connecting Tinkercad to the app (demo)
 
-Component| Arduino Pin
-Morning Sensor| A0
-Afternoon Sensor| A1
-Night Sensor| A2
-Morning LED| D2
-Afternoon LED| D3
-Night LED| D4
-Piezo Speaker| D8
+Tinkercad runs in the browser, so it cannot open a USB port on your computer. **You act as
+the cable**:
 
-Working Principle
+```bash
+python box_bridge.py --simulate
+```
 
-MediBol uses three potentiometers to simulate weight sensors.
+- When the app sends a reminder, the bridge prints `>>> App says: type DUE:M in Tinkercad Serial Monitor`.
+  Type it into Tinkercad.
+- When Tinkercad prints `TAKEN:M`, type `TAKEN:M` into the bridge terminal. The app marks the
+  box check within about 15 seconds.
+- Alternatively, run `python box_bridge.py --file box_inbox.txt` and paste Serial Monitor lines into that file.
+- With no bridge running at all, use the **Virtual Box** jars in the app's Grandparent view,
+  or the **Simulate TAKEN** buttons in Family view → Box link.
 
-Each potentiometer produces an analog value between 0 and 1023.
+### Real Arduino
 
-A threshold value of 500 determines whether medicine is present.
+Upload `medibol.ino` with the Arduino IDE, close the IDE's Serial Monitor (only one program
+can use the port), then run:
 
-- If the sensor value is greater than 500, medicine is considered present and its corresponding LED turns ON.
-- If the sensor value is 500 or below, medicine is considered taken and its corresponding LED turns OFF.
-- The piezo speaker produces intermittent beeps whenever at least one compartment contains medicine.
-- When all three compartments are detected as empty, the speaker stops.
+```bash
+python box_bridge.py --port COM3        # Windows (check Device Manager for the port)
+python box_bridge.py --port /dev/ttyUSB0  # Linux / macOS (/dev/tty.usbmodem…)
+```
 
-Technology Used
+## Limitations
 
-- Arduino Uno
-- Arduino C++ Programming
-- Tinkercad Circuits
-- Analog Sensor Simulation
-- LED Indicators
-- Piezo Speaker
+- Potentiometers stand in for load cells. A real box needs load cells with an HX711 amplifier.
+- The box knows that a tablet was removed, not that it was swallowed. That is why MediBol also
+  asks for voice confirmation, and only counts a dose as **Taken** when both checks agree.
+- The box needs the bridge running on a computer. The ESP32 Wi-Fi version on the roadmap removes this.
 
-Simulation Instructions
+## Roadmap
 
-1. Open the MediBol circuit in Tinkercad.
-2. Start the simulation.
-3. Adjust the three potentiometers to simulate medicine presence.
-4. Set sensor readings above 500 to indicate medicine is present.
-5. Set sensor readings to 500 or below to simulate medicine being taken.
-6. Observe the corresponding LED indicators.
-7. Observe the piezo speaker response.
-8. Open the Serial Monitor at 9600 baud to view sensor readings.
-
-Expected Output
-
-Medicine Status| LED Status| Speaker
-Morning present| Morning LED ON| Beeping
-Afternoon present| Afternoon LED ON| Beeping
-Night present| Night LED ON| Beeping
-All medicines taken| All LEDs OFF| Stopped
-
-Future Improvements
-
-- Replace potentiometers with actual load cells and HX711 weight sensor modules.
-- Add an RTC module for scheduled medicine reminders.
-- Integrate a display for showing medication schedules.
-- Add mobile notifications for missed medication.
-- Introduce IoT connectivity for remote monitoring by family members.
-- Add a rechargeable battery system.
-
-Limitations
-
-This project currently uses potentiometers to simulate weight sensors in Tinkercad. It detects medicine presence based on simulated analog readings.
-
-It does not independently verify whether a person has swallowed a medicine.
-
-Conclusion
-
-MediBol demonstrates a simple smart medicine management system using Arduino, simulated weight sensors, LEDs, and a piezo speaker.
-
-The project aims to reduce confusion around daily medication and provide an accessible solution for elderly people.
-
----
-
-Project Name: MediBol
-Project Category: IoT / Healthcare Technology
-Simulation Platform: Tinkercad Circuits
-Controller: Arduino Uno R3
+- ESP32 with Wi-Fi so the box talks to the app directly
+- Real load cells with an HX711 amplifier, per-tablet weight calibration
+- RTC module so the box keeps reminding even when the app is offline
+- Battery backup
